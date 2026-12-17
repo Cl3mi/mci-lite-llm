@@ -8,3 +8,5 @@ services:
       UNI_API_BASE: ${UNI_API_BASE:?set in .env}
       UNI_API_KEY: ${UNI_API_KEY:?set in .env}
       UNI_CLIENT_ID: ${UNI_CLIENT_ID:?set in .env}
+      # local-only, no client key: opt out of LiteLLM's mandatory master key
+      LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"
