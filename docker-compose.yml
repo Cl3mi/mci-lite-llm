@@ -7,6 +7,8 @@ services:
     environment:
       UNI_API_BASE: ${UNI_API_BASE:?set in .env}
       UNI_API_KEY: ${UNI_API_KEY:?set in .env}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-4o}
       UNI_CLIENT_ID: ${UNI_CLIENT_ID:?set in .env}
+      UNI_KB_URL: ${UNI_API_BASE}/api/v1/knowledge-base
       # local-only, no client key: opt out of LiteLLM's mandatory master key
       LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"

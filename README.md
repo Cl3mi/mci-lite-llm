@@ -5,7 +5,9 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 - **One credential, all models.** The uni key lives in `.env` and never leaves the container.
 - **Standard OpenAI API.** Works with n8n, the OpenAI SDKs, `curl`, or anything that can set a base URL.
 - **No client key.** Callers send no `Authorization` header. The port is bound to `127.0.0.1` by default.
-- **Minimal.** Four files do the work: `Dockerfile`, `docker-compose.yml`, `config.yaml`, `uni_llm.py`.
+- **Minimal requests.** `{"prompt": "Hello"}` is a complete request: role and model are optional.
+- **Documents.** Upload files to a uni knowledge base without credentials (see [Documents](#documents-knowledge-base)).
+- **Minimal setup.** A handful of files: `Dockerfile`, `docker-compose.yml`, `config.yaml`, `uni_llm.py`, `minimal_request.py`.
 
 ```
  n8n / curl / SDK ──► mci-lite-llm :4000 (OpenAI format) ──► uni API /api/v1/llm/chat
@@ -17,7 +19,8 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [Models](#models)
-- [Using it](#using-it) (curl, Python, JavaScript, n8n)
+- [Using it](#using-it) (minimal request, curl, Python, JavaScript, n8n)
+- [Documents (knowledge base)](#documents-knowledge-base)
 - [Supported features and limits](#supported-features-and-limits)
 - [Security model](#security-model)
 - [How it works](#how-it-works)
@@ -55,6 +58,7 @@ Everything is configured in `.env` (copied from `.env.example`). `.env` is git-i
 | `UNI_API_BASE` | yes | Bare host of the uni API, **no path**: `https://<host>.azurecontainerapps.io`. The adapter appends `/api/v1/llm/chat`. |
 | `UNI_API_KEY` | yes | The MCI API key. Sent upstream as the `X-Client-Secret` header. |
 | `UNI_CLIENT_ID` | yes | Client id belonging to the key. Sent upstream as `X-Client-ID`. |
+| `DEFAULT_MODEL` | no | Model used when a request names none. Default `gpt-4o`. |
 | `BIND` | no | Host interface to publish on. Default `127.0.0.1` (local only). |
 | `PORT` | no | Host port. Default `4000`. |
 
@@ -89,10 +93,40 @@ curl -s http://localhost:4000/v1/models | python3 -m json.tool
 
 ## Using it
 
-Base URL: `http://localhost:4000/v1`. Endpoints used: `GET /v1/models` and `POST /v1/chat/completions`.
+Base URL: `http://localhost:4000/v1`. Endpoints used: `GET /v1/models`, `POST /v1/chat/completions`, and the document upload below.
 No API key is checked. Clients that insist on one can send any non-empty string.
 
-### curl
+### Minimal request
+
+> **Shortcut (non-standard, on purpose):** the `user` role and the model are optional. A request without
+> `messages` uses `prompt` as a single **user** message, a missing `model` becomes `DEFAULT_MODEL`, and message
+> items without a `role` are treated as `user`. Full OpenAI requests are untouched.
+
+```bash
+curl http://localhost:4000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Say hi in five words."}'
+```
+
+All accepted shapes (implemented in `minimal_request.py`):
+
+| Request body | Becomes |
+|---|---|
+| `{"prompt": "Hi"}` | default model, one user message |
+| `{"model": "gpt-5", "prompt": "Hi"}` | that model, one user message |
+| `{"prompt": "Hi", "system": "Be brief."}` | system message first, then the user message |
+| `{"messages": "Hi"}` | one user message |
+| `{"messages": ["Hi", {"content": "Yo"}]}` | two user messages (no role means `user`) |
+| `{"messages": [{"role": "assistant", ...}]}` | roles you set are kept |
+
+The reply is still the standard OpenAI shape; the text is in `choices[0].message.content`. For just the text:
+
+```bash
+curl -s http://localhost:4000/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"prompt":"Hi"}' | jq -r '.choices[0].message.content'
+```
+
+### curl (full OpenAI format)
 
 ```bash
 curl http://localhost:4000/v1/chat/completions \
@@ -184,6 +218,35 @@ in Docker), `http://localhost:4000/v1` is fine.
 
 Embeddings nodes (e.g. *Embeddings OpenAI*) will not work: the uni API has no embeddings endpoint (see below).
 
+## Documents (knowledge base)
+
+The uni API can store files in a **knowledge base**. The proxy forwards everything under
+`/api/v1/knowledge-base/` to the uni API and adds `X-Client-ID` / `X-Client-Secret` itself, so you call the same
+paths as in the uni API docs, **without any credentials**.
+
+Upload (multipart form, field name `file`; PDF, DOC, DOCX, TXT and other text formats):
+
+```bash
+curl -X POST http://localhost:4000/api/v1/knowledge-base/<knowledge_base_id>/files \
+  -F "file=@document.pdf"
+```
+
+> **Important:** an uploaded file is **not searchable until you start ingestion.** Call the uni API's ingest
+> endpoint for that knowledge base afterwards. Its exact path is in the uni API documentation (not in this repo). If
+> it lives under `/api/v1/knowledge-base/...`, call it the same way against `http://localhost:4000` with no
+> credentials. Anything outside that prefix is not forwarded.
+
+In n8n use the **HTTP Request** node: method `POST`, URL
+`http://mci-lite-llm:4000/api/v1/knowledge-base/<id>/files`, *Send Body* on, *Body Content Type*
+`Form-Data`, one parameter of type *n8n Binary File* named `file`. No authentication.
+
+Notes:
+
+- The knowledge-base prefix is open to any caller that can reach the proxy (see [Security model](#security-model)).
+  That includes listing and deleting, if the uni API offers them.
+- The container reads `UNI_API_BASE` to build the target `UNI_API_BASE/api/v1/knowledge-base`.
+- Chat requests do not reference the knowledge base automatically; how a knowledge base is queried is up to the uni API.
+
 ## Supported features and limits
 
 The uni API takes plain chat messages and returns plain text, so the proxy supports a subset of the OpenAI API.
@@ -197,6 +260,7 @@ The uni API takes plain chat messages and returns plain text, so the proxy suppo
 | Message content as a list of parts | Only the text parts are used; images are dropped |
 | Tool / function calling, JSON mode, `response_format`, `top_p`, `stop`, `n`, ... | Not forwarded. Unsupported parameters are silently dropped (`drop_params: true`) rather than raising an error |
 | Embeddings, images, audio, `/v1/completions` | Not available |
+| Knowledge-base upload / ingestion | Forwarded under `/api/v1/knowledge-base/` (see [Documents](#documents-knowledge-base)) |
 | Per-request timeout | 120 s default (reasoning models such as `gpt-5` can be slow) |
 
 Because unsupported parameters are dropped silently, a request that relies on tools or a strict JSON mode will
@@ -224,12 +288,16 @@ This is designed for a single trusted machine or trusted local network, not for 
 The uni API is not OpenAI-compatible, so LiteLLM alone can't talk to it. `uni_llm.py` registers a LiteLLM custom
 provider named `uni`:
 
+0. `minimal_request.py` first expands shortcuts (`prompt`, missing role or model) into a normal OpenAI request.
 1. A client calls `POST /v1/chat/completions` with `"model": "gpt-4o"`.
 2. `config.yaml` maps that name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
 3. The adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
    `{"model", "messages", "temperature", "maxTokens"}`.
 4. The reply `{"data": {"content", "usage": {promptTokens, completionTokens, totalTokens}}}` is converted back into an
    OpenAI chat completion.
+
+Document calls skip the adapter: LiteLLM's pass-through route (`general_settings.pass_through_endpoints` in
+`config.yaml`) forwards them as-is and injects the credential headers.
 
 Upstream errors keep their HTTP status (`uni API: ...` in the message); network failures become `503`; a malformed
 reply becomes `502`.
@@ -240,6 +308,7 @@ reply becomes `502`.
 ├── docker-compose.yml  # one service, env from .env, port bound to 127.0.0.1
 ├── config.yaml         # model list + custom provider registration
 ├── uni_llm.py          # OpenAI <-> uni API adapter
+├── minimal_request.py  # hook: prompt-only requests, default role and model
 ├── .env.example        # template; copy to .env
 └── README.md
 ```

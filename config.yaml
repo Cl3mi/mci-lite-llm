@@ -58,6 +58,18 @@ model_list:
 
 litellm_settings:
   drop_params: true
+  callbacks: minimal_request.minimal_request
   custom_provider_map:
     - provider: uni
       custom_handler: uni_llm.uni_llm
+
+general_settings:
+  # Document upload: forward /api/v1/knowledge-base/... to the uni API and add the credentials.
+  pass_through_endpoints:
+    - path: /api/v1/knowledge-base
+      target: os.environ/UNI_KB_URL
+      include_subpath: true
+      auth: false
+      headers:
+        X-Client-ID: os.environ/UNI_CLIENT_ID
+        X-Client-Secret: os.environ/UNI_API_KEY
