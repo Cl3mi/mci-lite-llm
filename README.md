@@ -578,16 +578,16 @@ This is designed for a single trusted machine or trusted local network, not for 
 The uni API is not OpenAI-compatible, so LiteLLM alone can't talk to it. `uni_llm.py` registers a LiteLLM custom
 provider named `uni`:
 
-1. `route_allowlist.py` answers 404 for anything but the intended routes and, for pass-through routes, consults the circuit breaker (`auth_breaker.py`).
-2. `minimal_request.py` first expands shortcuts (`prompt`, missing role or model) into a normal OpenAI request.
-3. A client calls `POST /v1/chat/completions` with `"model": "gpt-4o"`.
-4. `config.yaml` maps that name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
-5. The adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
+1. A client calls `POST /v1/chat/completions`, e.g. `{"model": "gpt-4o", "prompt": "Hi"}`.
+2. `route_allowlist.py` lets only the intended routes through (everything else is a 404).
+3. `minimal_request.py` expands shortcuts (`prompt`, missing role or model) into a normal OpenAI request.
+4. `config.yaml` maps the model name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
+5. If the circuit breaker (`auth_breaker.py`) is closed, the adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
    `{"model", "messages", "temperature", "maxTokens"}`.
 6. The reply `{"data": {"content", "usage": {promptTokens, completionTokens, totalTokens}}}` is converted back into an
    OpenAI chat completion.
 
-Document calls skip the adapter: LiteLLM's pass-through route (`general_settings.pass_through_endpoints` in
+Document calls and `/uni/...` skip steps 3 to 5 (but still pass the allowlist and the circuit breaker): LiteLLM's pass-through route (`general_settings.pass_through_endpoints` in
 `config.yaml`) forwards them as-is and injects the credential headers.
 
 Upstream errors keep their HTTP status (`uni API: ...` in the message); network failures become `503`; a malformed
