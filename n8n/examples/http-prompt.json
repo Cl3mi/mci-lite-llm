@@ -1,0 +1,145 @@
+{
+  "id": "mci-example-http",
+  "name": "MCI example: HTTP request (model, system, prompt)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "s",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "i",
+      "name": "Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "model",
+              "type": "string",
+              "value": "gemini-2.5-pro"
+            },
+            {
+              "id": "a2",
+              "name": "system",
+              "type": "string",
+              "value": "Answer in one short sentence."
+            },
+            {
+              "id": "a3",
+              "name": "prompt",
+              "type": "string",
+              "value": "What is a vector database?"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "h",
+      "name": "Ask",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://mci-lite-llm:4000/v1/chat/completions",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.model, system: $json.system, prompt: $json.prompt }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "o",
+      "name": "Answer text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1",
+              "name": "answer",
+              "type": "string",
+              "value": "={{ $json.choices[0].message.content }}"
+            },
+            {
+              "id": "b2",
+              "name": "model",
+              "type": "string",
+              "value": "={{ $json.model }}"
+            },
+            {
+              "id": "b3",
+              "name": "total_tokens",
+              "type": "number",
+              "value": "={{ $json.usage.total_tokens }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input": {
+      "main": [
+        [
+          {
+            "node": "Ask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask": {
+      "main": [
+        [
+          {
+            "node": "Answer text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

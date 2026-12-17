@@ -248,36 +248,183 @@ has two branches: an *HTTP Request* node with the minimal `{"prompt": "..."}` bo
 OpenAI Chat Model node and set the model by ID. Change the n8n port with `N8N_PORT` in `.env`.
 `scripts/n8n-setup.sh` can be re-run safely.
 
-#### Option 2: your existing n8n
+#### Option 2: n8n in your own container
 
-Three things must be true, otherwise n8n can't reach the proxy:
+Use this when n8n already runs (or should run) separately from this repo. Whatever way you run it, three things must be
+true, otherwise n8n cannot reach the proxy:
 
-1. **Same Docker network.** Put the proxy and n8n on one network (once: `docker network create n8n_net`). In this repo's
-   `docker-compose.yml` add, and add the same network to your n8n service:
+| Requirement | Why |
+|---|---|
+| n8n and the proxy share a **Docker network** | n8n reaches the proxy by the name `mci-lite-llm`. `localhost` inside the n8n container is n8n itself, and the proxy's port is bound to `127.0.0.1` on the host, so `host.docker.internal` does not work either |
+| `N8N_SSRF_PROTECTION_ENABLED=false` on n8n | n8n 2.x blocks requests to private and loopback addresses by default, which includes the proxy |
+| An *OpenAI API* credential with Base URL `http://mci-lite-llm:4000/v1` | see step 3 below |
 
-   ```yaml
-   services:
-     mci-lite-llm:
-       networks: [default, n8n_net]
-   networks:
-     n8n_net: {external: true}
-   ```
+The proxy creates the network `<folder>_default` (`mci-lite-llm_default` if you cloned into `mci-lite-llm`;
+check with `docker network ls | grep default`). The proxy must be running: `docker compose up -d` in this repo.
 
-2. **Turn off n8n's SSRF protection:** `N8N_SSRF_PROTECTION_ENABLED=false` on the n8n service. n8n 2.x blocks requests
-   to private hosts by default, and the proxy container counts as one. This is the usual reason for failures
-   (see the symptoms below). It is safe here because n8n only talks to containers you run yourself.
-3. **Create the credential** (Credentials, New, *OpenAI API*): API Key `none`, Base URL `http://mci-lite-llm:4000/v1`.
-   (`localhost` inside the n8n container is n8n itself, and `host.docker.internal` doesn't reach a port bound to
-   `127.0.0.1`. n8n running directly on the host can use `http://localhost:4000/v1`.)
+**Step 1: start n8n on that network.** Pick the variant that matches your setup.
 
-Or import the ready-made credential and workflow: copy `n8n/credential.json` and `n8n/demo-workflow.json` into your n8n
-container and run `n8n import:credentials --input=...` and `n8n import:workflow --input=...`.
+*Variant A: your own `docker-compose.yml` (recommended, nothing in this repo changes)*
+
+```yaml
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.48.8
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      N8N_SSRF_PROTECTION_ENABLED: "false"
+      N8N_SECURE_COOKIE: "false"          # plain http on localhost
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks: [default, mci]
+volumes:
+  n8n_data:
+networks:
+  mci:
+    name: mci-lite-llm_default            # the proxy's network
+    external: true
+```
+
+*Variant B: `docker run`*
+
+```bash
+docker run -d --name n8n --restart unless-stopped \
+  --network mci-lite-llm_default \
+  -p 127.0.0.1:5678:5678 \
+  -e N8N_SSRF_PROTECTION_ENABLED=false -e N8N_SECURE_COOKIE=false \
+  -v n8n_data:/home/node/.n8n \
+  docker.n8n.io/n8nio/n8n:2.48.8
+```
+
+*Variant C: an n8n container that is already running*
+
+```bash
+docker network connect mci-lite-llm_default <your-n8n-container>
+```
+
+and make sure it has `N8N_SSRF_PROTECTION_ENABLED=false` (changing an environment variable means recreating the
+container; keep its volume so you lose nothing). The connection is lost if the n8n container is recreated.
+
+*Variant D: n8n on the host (npm, desktop app)*
+
+```bash
+N8N_SSRF_PROTECTION_ENABLED=false n8n start
+```
+
+There is no Docker network involved: use `http://127.0.0.1:4000/v1` as the Base URL. **Use `127.0.0.1`, not
+`localhost`**: n8n resolves `localhost` to IPv6 first, but the proxy only listens on IPv4, so `localhost` gives
+"connection refused" (curl hides this by falling back).
+
+**Step 2: check that n8n can reach the proxy** (Variants A to C):
+
+```bash
+docker exec <n8n-container> wget -qO- http://mci-lite-llm:4000/v1/models | head -c 100
+```
+
+You should see `{"data":[{"id":"gpt-5",...`. If not, the network or the proxy is the problem, not n8n's settings.
+
+**Step 3: create the credential.** In n8n: *Credentials*, *Create credential*, **OpenAI API**:
+
+| Field | Value |
+|---|---|
+| API Key | `none` (any non-empty text; the proxy ignores it) |
+| Base URL | `http://mci-lite-llm:4000/v1` (Variant D: `http://127.0.0.1:4000/v1`) |
+| Organization ID | leave empty |
+
+Save, then verify it by running an example workflow (the credential's own "test" button is not what I tested). Or skip the UI: the repo ships the same credential and example workflows as files you can import (below).
+
+**Step 4: use it.** Add an *OpenAI Chat Model* node, choose the credential and set the model **by ID**
+(`gpt-4o`, `gemini-2.5-pro`, ...; see [Models](#models)). Connect it to a *Basic LLM Chain* (tested). Other chains that only
+send prompts should work too; nodes that depend on tool calling or structured output (AI Agent, Information Extractor,
+structured output parsers) may not, see [What works in n8n](#what-works-in-n8n). For plain HTTP use an *HTTP Request* node, see the examples.
+
+##### Importing the ready-made credential and example workflows
+
+`n8n/credential.json` (credential `MCI LLM`) and the workflows in `n8n/` and `n8n/examples/` can be imported through the
+n8n CLI. Replace `<n8n-container>`; run it from the root of this repo:
+
+```bash
+docker cp n8n <n8n-container>:/tmp/mci
+docker exec <n8n-container> n8n import:credentials --input=/tmp/mci/credential.json
+docker exec <n8n-container> n8n import:workflow --input=/tmp/mci/demo-workflow.json
+docker exec <n8n-container> n8n import:workflow --separate --input=/tmp/mci/examples
+```
+
+For Variant D run `n8n import:...` directly with the local file paths, and change the credential's URL to
+`http://127.0.0.1:4000/v1` in `credential.json` first. The workflows show up in the n8n UI (tested on a fresh n8n).
+Without the CLI: *Workflows*, menu, *Import from File*, one JSON file at a time (create the credential manually first
+and pick it on the chat model node).
+
+#### Examples
+
+All of these ran in a real n8n against the container (`./run-tests.sh n8n`). Import them as described above, or build them by hand.
+
+| Workflow (`n8n/`) | What it shows |
+|---|---|
+| `demo-workflow.json`, **MCI LLM demo** | Smallest possible: HTTP Request with `{"prompt": "..."}` next to a Basic LLM Chain with the OpenAI Chat Model node |
+| `examples/summarize-text.json`, **summarize text** | Chat Model node + Basic LLM Chain; the prompt uses the incoming item (`{{ $json.text }}`) |
+| `examples/http-prompt.json`, **HTTP request (model, system, prompt)** | HTTP Request node with model, system and prompt from the previous node, then a Set node that extracts the answer text |
+| `examples/upload-document.json`, **upload a document** | Multipart upload to a uni knowledge base (field `file`); a disabled second node for the ingestion call |
+
+Building blocks, as you would configure them by hand:
+
+*HTTP Request node, minimal chat* (Method `POST`, URL `http://mci-lite-llm:4000/v1/chat/completions`, Send Body on,
+Body Content Type JSON, Specify Body "Using JSON"):
+
+```json
+{ "prompt": "Say hi in five words." }
+```
+
+*With model, system prompt and temperature:*
+
+```json
+{ "model": "gemini-2.5-pro", "system": "Answer in one short sentence.", "prompt": "What is a vector database?", "temperature": 0.2 }
+```
+
+*Full conversation (the `user` role may be omitted, others are kept):*
+
+```json
+{
+  "model": "gpt-4o",
+  "messages": [
+    { "role": "system", "content": "You are a helpful assistant." },
+    { "role": "user", "content": "My name is Sam." },
+    { "role": "assistant", "content": "Nice to meet you, Sam." },
+    { "content": "What is my name?" }
+  ]
+}
+```
+
+*Reading the answer in later nodes* (expressions):
+
+```
+{{ $json.choices[0].message.content }}      the answer text
+{{ $json.usage.total_tokens }}              tokens used
+{{ $json.model }}                           model that answered
+```
+
+*Building the body from earlier nodes* (Specify Body "Using JSON", expression mode):
+
+```
+{{ JSON.stringify({ model: $json.model, system: $json.system, prompt: $json.prompt }) }}
+```
+
+*Uploading a document* (HTTP Request: Method `POST`, URL
+`http://mci-lite-llm:4000/api/v1/knowledge-base/<knowledge_base_id>/files`, Send Body on, Body Content Type
+`Form-Data`, one body parameter of type **n8n Binary File**, name `file`, input data field name = the binary property of
+the previous node, usually `data`). Get the file from a *Read/Write Files from Disk*, *Form Trigger*, *Webhook* or
+*Google Drive* node. Then start ingestion with another HTTP Request node, `POST http://mci-lite-llm:4000/uni/<ingest path
+from the uni API docs>`, see [Documents](#documents-knowledge-base).
 
 #### What works in n8n
 
 | n8n feature | Works? |
 |---|---|
-| OpenAI Chat Model node, Basic LLM Chain, Chat/Text classifier, Summarization chain | Yes |
+| OpenAI Chat Model node with a Basic LLM Chain | Yes (tested) |
+| Other prompt-only chains (e.g. Summarization Chain) | Expected to work, not tested |
+| Nodes that need structured output or tool calls (Information Extractor, Text Classifier, output parsers) | Not tested; may fail, since the uni API has no tool calling |
 | HTTP Request node to `/v1/chat/completions` (also with the minimal `{"prompt": ...}` body) | Yes |
 | **AI Agent node with tools** | **No.** Agents need tool calling and the uni API has none. Use the chain nodes, or a model that supports tools (the old lab used a local Ollama model for its agent workflow) |
 | Embeddings nodes / vector stores that embed through this proxy | No (no embeddings endpoint) |
@@ -290,7 +437,8 @@ container and run `n8n import:credentials --input=...` and `n8n import:workflow 
 |---|---|
 | HTTP Request node: `The request was blocked because it resolves to a restricted IP address` | SSRF protection is on: set `N8N_SSRF_PROTECTION_ENABLED=false` |
 | OpenAI Chat Model node: `Connection error.` | Same cause, or n8n and the proxy aren't on one network, or the Base URL uses `localhost` |
-| `ENOTFOUND mci-lite-llm` / `ECONNREFUSED` | Not on the same Docker network, or the proxy isn't running (`docker compose ps`) |
+| `ENOTFOUND mci-lite-llm` / `EAI_AGAIN` | n8n is not on the proxy's Docker network (see Option 2, `docker network connect`) |
+| `ECONNREFUSED` | The proxy isn't running (`docker compose ps`), or n8n runs on the host and the URL uses `localhost` instead of `127.0.0.1` |
 | `503 ... paused` | The circuit breaker is open after repeated 401/403 from the uni API (see [Security model](#security-model)) |
 | Model dropdown empty | Switch the model field to *By ID* and type the id |
 
@@ -423,7 +571,7 @@ reply becomes `502`.
 ├── scripts/smoke.sh    # check a running proxy against the real uni API
 ├── scripts/check-env.sh# validate .env before starting
 ├── compose.n8n.yml     # optional: n8n wired to the proxy (see n8n)
-├── n8n/                # ready-made n8n credential + demo workflow
+├── n8n/                # ready-made n8n credential, demo workflow and examples/
 ├── scripts/n8n-setup.sh# imports them into that n8n
 └── .github/workflows/  # CI: ./run-tests.sh e2e
 ├── .env.example        # template; copy to .env

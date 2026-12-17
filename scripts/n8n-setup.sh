@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates the "MCI LLM" credential and the "MCI LLM demo" workflow in the n8n started by compose.n8n.yml.
+# Creates the "MCI LLM" credential, the "MCI LLM demo" workflow and the "MCI example: ..." workflows in the n8n started by compose.n8n.yml.
 # Safe to re-run (same ids, so it updates instead of duplicating).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,4 +10,5 @@ for _ in $(seq 1 40); do
 done
 dc exec -T n8n n8n import:credentials --input=/mci/credential.json
 dc exec -T n8n n8n import:workflow --input=/mci/demo-workflow.json
+dc exec -T n8n n8n import:workflow --separate --input=/mci/examples
 echo "done: open http://localhost:${N8N_PORT:-5678}, create the owner account once, then open \"MCI LLM demo\""

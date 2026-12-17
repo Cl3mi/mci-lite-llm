@@ -1,0 +1,145 @@
+{
+  "id": "mci-example-upload",
+  "name": "MCI example: upload a document to a knowledge base",
+  "active": false,
+  "nodes": [
+    {
+      "id": "s",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "k",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "k1",
+              "name": "knowledge_base_id",
+              "type": "string",
+              "value": "REPLACE-WITH-KNOWLEDGE-BASE-ID"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f",
+      "name": "Demo file (replace with your own file)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const data = await this.helpers.prepareBinaryData(Buffer.from('HELLO-DOC'), 'doc.txt', 'text/plain');\nreturn [{ json: {}, binary: { file: data } }];"
+      }
+    },
+    {
+      "id": "u",
+      "name": "Upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://mci-lite-llm:4000/api/v1/knowledge-base/{{ $('Settings').item.json.knowledge_base_id }}/files",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "file"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "g",
+      "name": "Start ingestion (set the path from the uni API docs, then enable)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://mci-lite-llm:4000/uni/REPLACE-WITH-INGEST-PATH",
+        "options": {}
+      },
+      "disabled": true
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Demo file (replace with your own file)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Demo file (replace with your own file)": {
+      "main": [
+        [
+          {
+            "node": "Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload": {
+      "main": [
+        [
+          {
+            "node": "Start ingestion (set the path from the uni API docs, then enable)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
