@@ -60,13 +60,15 @@ curl http://localhost:4000/v1/chat/completions \
 
 ## Setup for colleagues (one container per machine)
 
-Everyone runs their own container with their own copy of `.env`. Nothing is shared except the repo.
-Why per machine: your requests come from your own IP, so one person's mistake can't get the whole team banned, and
-there is no server to run or secure. The proxy listens on `127.0.0.1` only, so it never leaves your machine.
+Everyone runs their own container with their own `.env` and their own credentials. Nothing is shared except the repo
+(which contains no credentials, and the host address of the uni API is not in it either).
+Why per machine: your requests come from your own IP with your own key, so one person's mistake can't get anyone else
+banned, and there is no server to run or secure. The proxy listens on `127.0.0.1` only, so it never leaves your machine.
 
 **Before you start**
-1. Get the three `UNI_*` values from the owner through a password manager, **never** chat, email or git.
-   Check with the uni API operators that sharing a key between colleagues is allowed (or ask for personal keys).
+1. Have your **own** uni API credentials: `UNI_API_BASE` (the API host), `UNI_API_KEY` and `UNI_CLIENT_ID`, as issued to you
+   by the uni API operators. Nobody hands them out through this repo and you should not share yours either: each
+   person uses their own, in their own `.env`.
 2. Install Docker (Docker Desktop on macOS / Windows, Docker Engine + Compose plugin on Linux). Apple Silicon works.
 
 **Install (about 5 minutes)**
@@ -85,7 +87,8 @@ image locally instead (a few minutes more).
 Update later with `git pull && docker compose pull && docker compose up -d`.
 
 **Rules that keep everyone safe**
-- Never commit or share `.env` (it is git-ignored; keep it that way). Don't paste the key into tickets or chats.
+- Never commit or share `.env` (it is git-ignored; keep it that way). The repo is public: don't paste your key, client id or
+  host into issues, pull requests, tickets or chats. GitHub secret scanning and push protection are enabled on the repo as a safety net.
 - If requests fail with `401`/`403` or "paused", **stop sending requests** and fix the key first. The uni API bans
   an IP for good after repeated authentication failures. The proxy pauses itself after 3 rejected calls in a row
   (`AUTH_FAILURE_LIMIT`) to protect you; `docker compose restart` resets it once `.env` is fixed.
