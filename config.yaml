@@ -61,6 +61,3 @@ litellm_settings:
   custom_provider_map:
     - provider: uni
       custom_handler: uni_llm.uni_llm
-
-general_settings:
-  master_key: os.environ/LITELLM_MASTER_KEY

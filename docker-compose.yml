@@ -3,9 +3,8 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "${PORT:-4000}:4000"
+      - "${BIND:-127.0.0.1}:${PORT:-4000}:4000"
     environment:
       UNI_API_BASE: ${UNI_API_BASE:?set in .env}
       UNI_API_KEY: ${UNI_API_KEY:?set in .env}
       UNI_CLIENT_ID: ${UNI_CLIENT_ID:?set in .env}
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set in .env}
