@@ -20,7 +20,7 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 - [Setup for colleagues](#setup-for-colleagues-one-container-per-machine)
 - [Configuration](#configuration)
 - [Models](#models)
-- [Using it](#using-it) (minimal request, curl, Python, JavaScript, n8n)
+- [Using it](#using-it) (minimal request, curl, Python, JavaScript, [n8n](#n8n))
 - [Documents (knowledge base)](#documents-knowledge-base)
 - [Supported features and limits](#supported-features-and-limits)
 - [Security model](#security-model)
@@ -96,6 +96,7 @@ Everything is configured in `.env` (copied from `.env.example`). `.env` is git-i
 | `DEFAULT_MODEL` | no | Model used when a request names none. Default `gpt-4o`. |
 | `AUTH_FAILURE_LIMIT` | no | Consecutive 401/403 answers before all uni calls pause (default 3, `0` disables). |
 | `AUTH_COOLDOWN_SECONDS` | no | Length of that pause (default 600). Restarting the container clears it. |
+| `N8N_PORT` | no | Host port of the optional n8n from `compose.n8n.yml`. Default `5678`. |
 | `BIND` | no | Host interface to publish on. Default `127.0.0.1` (local only). |
 | `PORT` | no | Host port. Default `4000`. |
 
@@ -218,16 +219,41 @@ console.log((await r.json()).choices[0].message.content);
 
 ### n8n
 
-n8n usually runs in its own container, so the two containers must share a Docker network and n8n reaches the
-proxy **by service name**.
+Tested with n8n 2.48.8 against the real container (`./run-tests.sh n8n`).
 
-1. **Share a network** (once):
+**How it works.** n8n's *OpenAI* credential and *OpenAI Chat Model* node speak the OpenAI API, and so does this proxy.
+You only change the credential's **Base URL** to the proxy. The credential's API key is ignored (n8n insists on a
+non-empty value, `none` is fine). The node then sends `POST /v1/chat/completions` with the model id you chose, the proxy
+translates that into the uni API call, and the answer comes back in OpenAI format. The model is always picked **by ID**
+(`gpt-4o`, `gemini-2.5-pro`, ...; the ids from [Models](#models)).
 
-   ```bash
-   docker network create n8n_net
-   ```
+```
+n8n OpenAI credential (Base URL http://mci-lite-llm:4000/v1)
+   -> OpenAI Chat Model node / Basic LLM Chain / HTTP Request node
+   -> proxy -> uni API
+```
 
-   In this repo's `docker-compose.yml`, add:
+#### Option 1: n8n included (fastest)
+
+`compose.n8n.yml` adds an n8n that is already set up correctly (same Docker network, SSRF setting, localhost-only port):
+
+```bash
+docker compose -f docker-compose.yml -f compose.n8n.yml up -d
+scripts/n8n-setup.sh        # creates the credential "MCI LLM" and the workflow "MCI LLM demo"
+```
+
+Open <http://localhost:5678>, create the owner account (once), open the workflow **MCI LLM demo** and run it. It
+has two branches: an *HTTP Request* node with the minimal `{"prompt": "..."}` body, and a *Basic LLM Chain* with an
+*OpenAI Chat Model* node using the `MCI LLM` credential. In your own workflows pick the `MCI LLM` credential on any
+OpenAI Chat Model node and set the model by ID. Change the n8n port with `N8N_PORT` in `.env`.
+`scripts/n8n-setup.sh` can be re-run safely.
+
+#### Option 2: your existing n8n
+
+Three things must be true, otherwise n8n can't reach the proxy:
+
+1. **Same Docker network.** Put the proxy and n8n on one network (once: `docker network create n8n_net`). In this repo's
+   `docker-compose.yml` add, and add the same network to your n8n service:
 
    ```yaml
    services:
@@ -237,23 +263,36 @@ proxy **by service name**.
      n8n_net: {external: true}
    ```
 
-   Add the same `n8n_net` network to your n8n service, then `docker compose up -d` in both projects.
+2. **Turn off n8n's SSRF protection:** `N8N_SSRF_PROTECTION_ENABLED=false` on the n8n service. n8n 2.x blocks requests
+   to private hosts by default, and the proxy container counts as one. This is the usual reason for failures
+   (see the symptoms below). It is safe here because n8n only talks to containers you run yourself.
+3. **Create the credential** (Credentials, New, *OpenAI API*): API Key `none`, Base URL `http://mci-lite-llm:4000/v1`.
+   (`localhost` inside the n8n container is n8n itself, and `host.docker.internal` doesn't reach a port bound to
+   `127.0.0.1`. n8n running directly on the host can use `http://localhost:4000/v1`.)
 
-2. **Create a credential** (Credentials, New, **OpenAI API**):
-   - API Key: any non-empty value, e.g. `none` (n8n requires the field; the proxy ignores it)
-   - Base URL: `http://mci-lite-llm:4000/v1`
+Or import the ready-made credential and workflow: copy `n8n/credential.json` and `n8n/demo-workflow.json` into your n8n
+container and run `n8n import:credentials --input=...` and `n8n import:workflow --input=...`.
 
-3. **Use it**:
-   - *OpenAI Chat Model* node (also as the model for AI Agent / Chains): pick the credential and enter the model id
-     (e.g. `gpt-4o`). If the dropdown doesn't list it, switch the model field to *By ID* / expression mode.
-   - Or the *HTTP Request* node: `POST http://mci-lite-llm:4000/v1/chat/completions`, JSON body as in the curl example,
-     no authentication.
+#### What works in n8n
 
-Don't use `localhost` or `127.0.0.1` as the base URL from inside the n8n container: that is the n8n container itself.
-`host.docker.internal` also won't work while the port is bound to `127.0.0.1`. If n8n runs directly on the host (not
-in Docker), `http://localhost:4000/v1` is fine.
+| n8n feature | Works? |
+|---|---|
+| OpenAI Chat Model node, Basic LLM Chain, Chat/Text classifier, Summarization chain | Yes |
+| HTTP Request node to `/v1/chat/completions` (also with the minimal `{"prompt": ...}` body) | Yes |
+| **AI Agent node with tools** | **No.** Agents need tool calling and the uni API has none. Use the chain nodes, or a model that supports tools (the old lab used a local Ollama model for its agent workflow) |
+| Embeddings nodes / vector stores that embed through this proxy | No (no embeddings endpoint) |
+| Streaming responses in the chat trigger | Accepted, but the answer arrives as one chunk |
+| Document upload and other uni endpoints | Yes, via the HTTP Request node (see [Documents](#documents-knowledge-base)) |
 
-Embeddings nodes (e.g. *Embeddings OpenAI*) will not work: the uni API has no embeddings endpoint (see below).
+#### n8n symptoms
+
+| Symptom in n8n | Cause |
+|---|---|
+| HTTP Request node: `The request was blocked because it resolves to a restricted IP address` | SSRF protection is on: set `N8N_SSRF_PROTECTION_ENABLED=false` |
+| OpenAI Chat Model node: `Connection error.` | Same cause, or n8n and the proxy aren't on one network, or the Base URL uses `localhost` |
+| `ENOTFOUND mci-lite-llm` / `ECONNREFUSED` | Not on the same Docker network, or the proxy isn't running (`docker compose ps`) |
+| `503 ... paused` | The circuit breaker is open after repeated 401/403 from the uni API (see [Security model](#security-model)) |
+| Model dropdown empty | Switch the model field to *By ID* and type the id |
 
 ## Documents (knowledge base)
 
@@ -383,6 +422,9 @@ reply becomes `502`.
 ├── tests/              # unit tests, fake uni API, end-to-end script
 ├── scripts/smoke.sh    # check a running proxy against the real uni API
 ├── scripts/check-env.sh# validate .env before starting
+├── compose.n8n.yml     # optional: n8n wired to the proxy (see n8n)
+├── n8n/                # ready-made n8n credential + demo workflow
+├── scripts/n8n-setup.sh# imports them into that n8n
 └── .github/workflows/  # CI: ./run-tests.sh e2e
 ├── .env.example        # template; copy to .env
 └── README.md
@@ -414,9 +456,11 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ```bash
 ./run-tests.sh          # unit tests (adapter + request shortcuts) inside the pinned LiteLLM image, no .env needed
 ./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
+./run-tests.sh n8n      # real n8n -> proxy -> fake uni API: runs the demo workflow (pulls the n8n image, ~1 GB)
+./run-tests.sh all      # both
 ```
 
-CI runs `./run-tests.sh e2e` on every push; on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to
+CI runs `./run-tests.sh e2e` and `./run-tests.sh n8n` on every push; on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to
 `ghcr.io/cl3mi/mci-lite-llm` (`.github/workflows/test.yml`).
 
 The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), the circuit breaker (opens, fails fast, resets on restart), blocked admin routes,

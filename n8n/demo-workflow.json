@@ -1,0 +1,48 @@
+{
+  "id": "mci-llm-demo",
+  "name": "MCI LLM demo",
+  "active": false,
+  "nodes": [
+    {
+      "id": "n-start", "name": "Start", "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1, "position": [0, 200], "parameters": {}
+    },
+    {
+      "id": "n-http", "name": "HTTP: prompt only", "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2, "position": [260, 80],
+      "parameters": {
+        "method": "POST",
+        "url": "http://mci-lite-llm:4000/v1/chat/completions",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "{\"prompt\": \"Say hi in five words.\"}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-chain", "name": "Chain: OpenAI Chat Model", "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7, "position": [260, 320],
+      "parameters": { "promptType": "define", "text": "Say hi in five words." }
+    },
+    {
+      "id": "n-model", "name": "MCI LLM Chat Model", "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2, "position": [260, 520],
+      "parameters": {
+        "model": { "__rl": true, "mode": "id", "value": "gpt-4o" },
+        "options": {}
+      },
+      "credentials": { "openAiApi": { "id": "mci-llm", "name": "MCI LLM" } }
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[
+      { "node": "HTTP: prompt only", "type": "main", "index": 0 },
+      { "node": "Chain: OpenAI Chat Model", "type": "main", "index": 0 }
+    ]] },
+    "MCI LLM Chat Model": { "ai_languageModel": [[
+      { "node": "Chain: OpenAI Chat Model", "type": "ai_languageModel", "index": 0 }
+    ]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
