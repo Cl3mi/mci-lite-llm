@@ -65,7 +65,16 @@ litellm_settings:
 
 general_settings:
   # Document upload: forward /api/v1/knowledge-base/... to the uni API and add the credentials.
+  # Generic escape hatch: /uni/<any uni API path> -> UNI_API_BASE/<path>, any method, credentials added.
+  # Lets clients reach endpoints this repo doesn't know about (e.g. ingestion) without a config change.
   pass_through_endpoints:
+    - path: /uni
+      target: os.environ/UNI_API_BASE
+      include_subpath: true
+      auth: false
+      headers:
+        X-Client-ID: os.environ/UNI_CLIENT_ID
+        X-Client-Secret: os.environ/UNI_API_KEY
     - path: /api/v1/knowledge-base
       target: os.environ/UNI_KB_URL
       include_subpath: true

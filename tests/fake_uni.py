@@ -11,6 +11,7 @@ class Handler(BaseHTTPRequestHandler):
             out = {"data": {"content": "ECHO " + body.decode(), "usage": {}}}
         else:
             out = {
+                "method": self.command,
                 "path": self.path,
                 "client_id": self.headers.get("X-Client-ID"),
                 "client_secret": self.headers.get("X-Client-Secret"),
@@ -24,6 +25,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    do_GET = do_PUT = do_DELETE = do_PATCH = do_POST
 
     def log_message(self, *args):
         pass

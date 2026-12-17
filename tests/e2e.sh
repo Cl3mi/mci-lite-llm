@@ -49,6 +49,14 @@ check "upload: secret injected" "$out" '"client_secret": "e2e-secret"'
 check "upload: multipart + file body" "$out" '"content_type": "multipart/form-data", "filename_seen": true, "payload_seen": true'
 rm -rf "$tmp"
 
+out=$(curl -s -X POST "$URL/uni/api/v1/knowledge-base/kb-1/ingest")
+check "/uni: path mapped to uni API" "$out" '"path": "/api/v1/knowledge-base/kb-1/ingest"'
+check "/uni: credentials injected" "$out" '"client_secret": "e2e-secret"'
+out=$(curl -s -X DELETE "$URL/uni/api/v1/anything/else")
+check "/uni: any method and path" "$out" '"method": "DELETE", "path": "/api/v1/anything/else"'
+out=$(curl -s -X POST "$URL/uni/api/v1/ingest?kb=kb-1")
+check "/uni: query string kept" "$out" '/api/v1/ingest?kb=kb-1'
+
 stream=$(curl -sN "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"hi","stream":true}')
 check "stream: SSE data chunk" "$stream" 'data: {'
 check "stream: ends with [DONE]" "$stream" 'data: [DONE]'

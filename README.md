@@ -232,9 +232,23 @@ curl -X POST http://localhost:4000/api/v1/knowledge-base/<knowledge_base_id>/fil
 ```
 
 > **Important:** an uploaded file is **not searchable until you start ingestion.** Call the uni API's ingest
-> endpoint for that knowledge base afterwards. Its exact path is in the uni API documentation (not in this repo). If
-> it lives under `/api/v1/knowledge-base/...`, call it the same way against `http://localhost:4000` with no
-> credentials. Anything outside that prefix is not forwarded.
+> endpoint for that knowledge base afterwards. Its path is in the uni API documentation, not in this repo, and you
+> don't need to configure it anywhere (see below).
+
+### Any other uni endpoint: `/uni/...`
+
+`/uni/<path>` is forwarded to `UNI_API_BASE/<path>` with **any HTTP method**, the query string intact, and the
+credentials added. So the ingest call needs no config and no restart; the path is simply part of your request:
+
+```bash
+# uni API:   POST https://<uni-host>/api/v1/knowledge-base/<id>/ingest      (example path, use the real one)
+# via proxy: POST http://localhost:4000/uni/api/v1/knowledge-base/<id>/ingest
+curl -X POST http://localhost:4000/uni/<exact path from the uni API docs>
+```
+
+In n8n put that URL into an HTTP Request node. When the path changes, change the URL; nothing else.
+Only `/uni/...` and `/api/v1/knowledge-base/...` are forwarded; both are the same door for the uni key, so the proxy
+should stay local (see [Security model](#security-model)).
 
 In n8n use the **HTTP Request** node: method `POST`, URL
 `http://mci-lite-llm:4000/api/v1/knowledge-base/<id>/files`, *Send Body* on, *Body Content Type*
@@ -242,7 +256,7 @@ In n8n use the **HTTP Request** node: method `POST`, URL
 
 Notes:
 
-- The knowledge-base prefix is open to any caller that can reach the proxy (see [Security model](#security-model)).
+- The knowledge-base prefix and `/uni/...` are open to any caller that can reach the proxy (see [Security model](#security-model)).
   That includes listing and deleting, if the uni API offers them.
 - The container reads `UNI_API_BASE` to build the target `UNI_API_BASE/api/v1/knowledge-base`.
 - Chat requests do not reference the knowledge base automatically; how a knowledge base is queried is up to the uni API.
@@ -260,7 +274,7 @@ The uni API takes plain chat messages and returns plain text, so the proxy suppo
 | Message content as a list of parts | Only the text parts are used; images are dropped |
 | Tool / function calling, JSON mode, `response_format`, `top_p`, `stop`, `n`, ... | Not forwarded. Unsupported parameters are silently dropped (`drop_params: true`) rather than raising an error |
 | Embeddings, images, audio, `/v1/completions` | Not available |
-| Knowledge-base upload / ingestion | Forwarded under `/api/v1/knowledge-base/` (see [Documents](#documents-knowledge-base)) |
+| Knowledge-base upload / ingestion, other uni endpoints | Forwarded under `/api/v1/knowledge-base/` and `/uni/` (see [Documents](#documents-knowledge-base)) |
 | Per-request timeout | 120 s default (reasoning models such as `gpt-5` can be slow) |
 
 Because unsupported parameters are dropped silently, a request that relies on tools or a strict JSON mode will
@@ -341,8 +355,8 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
 ```
 
-The end-to-end test covers: model list, prompt-only and full OpenAI requests, document upload (path, injected
-credentials, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
+The end-to-end test covers: model list, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
+(path mapping, injected credentials, methods, query string, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
 so it won't touch a running instance.
 
 Against the **real** uni API (needs `.env` and a running container; needs `jq`):
