@@ -7,19 +7,21 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from auth_breaker import AuthBreaker  # noqa: E402
 from route_allowlist import ALLOWED, RouteAllowlist  # noqa: E402
 
 
-async def call(path, scope_type="http"):
+async def call(path, scope_type="http", guard=None, inner_status=200):
     seen = {"inner": False, "sent": []}
 
     async def inner(scope, receive, send):
         seen["inner"] = True
+        await send({"type": "http.response.start", "status": inner_status, "headers": []})
 
     async def send(message):
         seen["sent"].append(message)
 
-    await RouteAllowlist(inner)({"type": scope_type, "path": path}, None, send)
+    await RouteAllowlist(inner, guard=guard or AuthBreaker(limit=0))({"type": scope_type, "path": path}, None, send)
     return seen
 
 
@@ -39,6 +41,20 @@ class AllowlistTest(unittest.TestCase):
 
     def test_non_http_scopes_pass_through(self):
         self.assertTrue(asyncio.run(call("/anything", scope_type="lifespan"))["inner"])
+
+    def test_pass_through_calls_are_blocked_while_breaker_is_open(self):
+        guard = AuthBreaker(limit=2, cooldown=600)
+        for _ in range(2):
+            self.assertTrue(asyncio.run(call("/uni/x", guard=guard, inner_status=403))["inner"])
+        for path in ["/uni/x", "/api/v1/knowledge-base/k/files"]:
+            seen = asyncio.run(call(path, guard=guard))
+            self.assertFalse(seen["inner"], path)
+            self.assertEqual(seen["sent"][0]["status"], 503, path)
+
+    def test_breaker_does_not_affect_local_routes(self):
+        guard = AuthBreaker(limit=1, cooldown=600)
+        guard.record(403)
+        self.assertTrue(asyncio.run(call("/v1/models", guard=guard))["inner"])
 
     def test_allowlist_is_not_empty(self):
         self.assertGreater(len(ALLOWED), 0)

@@ -1,5 +1,6 @@
 services:
   mci-lite-llm:
+    image: ghcr.io/cl3mi/mci-lite-llm:latest   # prebuilt by CI; `docker compose up -d` pulls it, or builds from source if it can't
     build: .
     restart: unless-stopped
     ports:
@@ -7,6 +8,8 @@ services:
     environment:
       UNI_API_BASE: ${UNI_API_BASE:?set in .env}
       UNI_API_KEY: ${UNI_API_KEY:?set in .env}
+      AUTH_FAILURE_LIMIT: ${AUTH_FAILURE_LIMIT:-3}
+      AUTH_COOLDOWN_SECONDS: ${AUTH_COOLDOWN_SECONDS:-600}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-4o}
       UNI_CLIENT_ID: ${UNI_CLIENT_ID:?set in .env}
       UNI_KB_URL: ${UNI_API_BASE}/api/v1/knowledge-base

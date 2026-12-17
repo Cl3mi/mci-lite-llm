@@ -17,6 +17,7 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 ## Contents
 
 - [Quick start](#quick-start)
+- [Setup for colleagues](#setup-for-colleagues-one-container-per-machine)
 - [Configuration](#configuration)
 - [Models](#models)
 - [Using it](#using-it) (minimal request, curl, Python, JavaScript, n8n)
@@ -49,6 +50,40 @@ curl http://localhost:4000/v1/chat/completions \
   -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Say hi in five words."}]}'
 ```
 
+## Setup for colleagues (one container per machine)
+
+Everyone runs their own container with their own copy of `.env`. Nothing is shared except the repo.
+Why per machine: your requests come from your own IP, so one person's mistake can't get the whole team banned, and
+there is no server to run or secure. The proxy listens on `127.0.0.1` only, so it never leaves your machine.
+
+**Before you start**
+1. Be a collaborator on this private GitHub repo (ask the owner).
+2. Get the three `UNI_*` values from the owner through a password manager, **never** chat, email or git.
+   Check with the uni API operators that sharing a key between colleagues is allowed (or ask for personal keys).
+3. Install Docker (Docker Desktop on macOS / Windows, Docker Engine + Compose plugin on Linux). Apple Silicon works.
+
+**Install (about 5 minutes)**
+
+```bash
+git clone git@github.com:Cl3mi/mci-lite-llm.git && cd mci-lite-llm
+docker login ghcr.io          # username: your GitHub name; password: a token with the read:packages scope
+cp .env.example .env          # fill in UNI_API_BASE, UNI_API_KEY, UNI_CLIENT_ID
+scripts/check-env.sh          # must print "env ok"  (Windows: run it in WSL or Git Bash)
+docker compose up -d          # pulls the prebuilt image; builds from source if it can't pull
+curl http://localhost:4000/v1/models
+```
+
+`docker login` is optional: without it the image can't be pulled, so compose builds it locally (a few minutes more).
+Update later with `git pull && docker compose pull && docker compose up -d`.
+
+**Rules that keep everyone safe**
+- Never commit or share `.env` (it is git-ignored; keep it that way). Don't paste the key into tickets or chats.
+- If requests fail with `401`/`403` or "paused", **stop sending requests** and fix the key first. The uni API bans
+  an IP for good after repeated authentication failures. The proxy pauses itself after 3 rejected calls in a row
+  (`AUTH_FAILURE_LIMIT`) to protect you; `docker compose restart` resets it once `.env` is fixed.
+- Keep `BIND=127.0.0.1`. The proxy has no login, anyone who reaches the port can use your key.
+- Use your own n8n / scripts against `http://localhost:4000/v1` (see [n8n](#n8n)). Port clash? set `PORT` in `.env`.
+
 ## Configuration
 
 Everything is configured in `.env` (copied from `.env.example`). `.env` is git-ignored; never commit it.
@@ -59,6 +94,8 @@ Everything is configured in `.env` (copied from `.env.example`). `.env` is git-i
 | `UNI_API_KEY` | yes | The MCI API key. Sent upstream as the `X-Client-Secret` header. |
 | `UNI_CLIENT_ID` | yes | Client id belonging to the key. Sent upstream as `X-Client-ID`. |
 | `DEFAULT_MODEL` | no | Model used when a request names none. Default `gpt-4o`. |
+| `AUTH_FAILURE_LIMIT` | no | Consecutive 401/403 answers before all uni calls pause (default 3, `0` disables). |
+| `AUTH_COOLDOWN_SECONDS` | no | Length of that pause (default 600). Restarting the container clears it. |
 | `BIND` | no | Host interface to publish on. Default `127.0.0.1` (local only). |
 | `PORT` | no | Host port. Default `4000`. |
 
@@ -303,6 +340,10 @@ This is designed for a single trusted machine or trusted local network, not for 
 - **Hardened container.** Runs as uid 1000 with a read-only filesystem, no Linux capabilities and
   `no-new-privileges`; logs are rotated (3 x 10 MB); the compose healthcheck probes `/health/liveliness`.
   The base image is pinned by digest, so rebuilds are reproducible.
+- **Circuit breaker.** After `AUTH_FAILURE_LIMIT` (3) consecutive 401/403 answers the proxy answers `503 ... paused`
+  for `AUTH_COOLDOWN_SECONDS` (600) without calling the uni API; chat and the pass-through routes are both covered.
+  After the cooldown one trial call is allowed. A 403 for another reason (e.g. a model your key may not use) counts too,
+  but any successful call resets the count.
 - **Auth failures are never retried.** The uni API **permanently bans an IP after repeated authentication failures**
   (`IP permanently banned due to repeated authentication failures`). The proxy retries transient errors once and never
   retries 401/403, but a wrong key still fails every request: fix it before sending more (`scripts/check-env.sh`).
@@ -335,6 +376,7 @@ reply becomes `502`.
 ├── uni_llm.py          # OpenAI <-> uni API adapter
 ├── minimal_request.py  # hook: prompt-only requests, default role and model
 ├── route_allowlist.py  # ASGI wrapper: only the intended routes are reachable
+├── auth_breaker.py     # pauses uni calls after repeated 401/403 (ban protection)
 ├── start.py            # starts LiteLLM's app wrapped in the allowlist
 ├── run-tests.sh        # unit tests (+ `e2e`)
 ├── tests/              # unit tests, fake uni API, end-to-end script
@@ -373,9 +415,10 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
 ```
 
-CI runs `./run-tests.sh e2e` on every push (`.github/workflows/test.yml`).
+CI runs `./run-tests.sh e2e` on every push; on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to
+`ghcr.io/cl3mi/mci-lite-llm` (private; `.github/workflows/test.yml`).
 
-The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), blocked admin routes,
+The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), the circuit breaker (opens, fails fast, resets on restart), blocked admin routes,
 healthcheck, non-root user, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
 (path mapping, injected credentials, methods, query string, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
 so it won't touch a running instance.
@@ -408,6 +451,7 @@ There is no database and no persistent state; the container can be deleted and r
 |---|---|
 | `docker compose up` says `set in .env` | One of `UNI_API_BASE`, `UNI_API_KEY`, `UNI_CLIENT_ID` is empty or `.env` is missing. |
 | Container exits with `UnsafeMasterKeyError` | `LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY` was removed from the compose file while no master key is set. Restore it or configure a master key (see [Security model](#security-model)). |
+| `503 ... paused` | The circuit breaker is open after repeated 401/403 from the uni API. Fix the credentials, then `docker compose restart`. |
 | `503 ... uni API not reachable` | The container can't reach `UNI_API_BASE`. Check the URL (host only, no path), VPN / university network access, and DNS. |
 | `401` / `403` with `uni API: ...` | Wrong or expired `UNI_API_KEY` / `UNI_CLIENT_ID`. Stop and fix it: repeated failures get the IP banned. |
 | `IP permanently banned due to repeated authentication failures` | The uni API banned your IP after repeated auth failures. The proxy cannot fix this; contact the uni API operators. |

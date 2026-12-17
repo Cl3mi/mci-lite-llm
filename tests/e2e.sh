@@ -58,7 +58,8 @@ out=$(curl -s -X POST "$URL/uni/api/v1/ingest?kb=kb-1")
 check "/uni: query string kept" "$out" '/api/v1/ingest?kb=kb-1'
 
 # retries: a 403 must hit the uni API exactly once (it bans IPs after repeated auth failures); a 500 at most twice
-count() { curl -s -X POST "$URL/uni/api/v1/count" | python3 -c "import sys,json;print(json.load(sys.stdin)['chat'])"; }
+# asks the fake directly (not through the proxy, whose /uni route the breaker may pause)
+count() { docker exec "$FAKE" python -c "import urllib.request as u,json;print(json.load(u.urlopen(u.Request('http://127.0.0.1:9000/api/v1/count',b'')))['chat'])"; }
 before=$(count)
 code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"FORCE-403"}')
 check "403 from uni is passed on (not 200)" "$code" "403"
@@ -83,6 +84,20 @@ check "container healthcheck" "$st" "healthy"
 
 # runs unprivileged
 check "runs as non-root" "$(docker exec "$(dc ps -q mci-lite-llm)" id -u)" "1000"
+
+# circuit breaker: the 403 above was failure 1 of 3; two more open it, then no call reaches the uni API
+curl -s -o /dev/null "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"FORCE-403"}'
+curl -s -o /dev/null -X POST "$URL/uni/api/v1/FORCE-403"
+before=$(count)
+resp=$(curl -s -w ' HTTP%{http_code}' "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"hi"}')
+check "breaker open: chat fails fast with 503" "$resp" "HTTP503"
+check "breaker open: message explains the pause" "$resp" "paused"
+check "breaker open: nothing reached the uni API" "$(( $(count) - before ))" "0"
+check "breaker open: /uni is paused too" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/uni/api/v1/ingest")" "503"
+check "breaker open: local routes still work" "$(curl -s -o /dev/null -w '%{http_code}' "$URL/v1/models")" "200"
+dc restart >/dev/null 2>&1
+for _ in $(seq 1 40); do curl -sf "$URL/v1/models" >/dev/null && break; sleep 3; done
+check "restart resets the breaker" "$(curl -s "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"hi"}' | reply)" "ECHO"
 
 stream=$(curl -sN "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"hi","stream":true}')
 check "stream: SSE data chunk" "$stream" 'data: {'

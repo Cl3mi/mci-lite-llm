@@ -16,6 +16,8 @@ import httpx
 from litellm import CustomLLM, ModelResponse, Usage
 from litellm.llms.custom_llm import CustomLLMError
 
+from auth_breaker import breaker
+
 CHAT_PATH = "/api/v1/llm/chat"
 DEFAULT_TIMEOUT = 300.0  # matches router_settings.timeout in config.yaml; reasoning models (gpt-5) can be slow
 
@@ -80,24 +82,34 @@ def _timeout(timeout) -> float | httpx.Timeout:
     return timeout if isinstance(timeout, httpx.Timeout) else float(timeout or DEFAULT_TIMEOUT)
 
 
+def _fail_fast() -> None:
+    paused = breaker.check()
+    if paused:
+        raise CustomLLMError(status_code=503, message=paused)
+
+
 class UniLLM(CustomLLM):
     def completion(self, model, messages, api_base, custom_prompt_dict, model_response, print_verbose,
                    encoding, api_key, logging_obj, optional_params, *args, timeout=None, **kwargs):
         url, headers, body = build_request(model, messages, api_base, api_key, optional_params)
+        _fail_fast()
         try:
             resp = httpx.post(url, headers=headers, json=body, timeout=_timeout(timeout))
         except httpx.HTTPError as exc:
             raise CustomLLMError(status_code=503, message=f"uni API not reachable: {exc!r}")
+        breaker.record(resp.status_code)
         return parse_response(resp, model, model_response)
 
     async def acompletion(self, model, messages, api_base, custom_prompt_dict, model_response, print_verbose,
                           encoding, api_key, logging_obj, optional_params, *args, timeout=None, **kwargs):
         url, headers, body = build_request(model, messages, api_base, api_key, optional_params)
+        _fail_fast()
         try:
             async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
                 resp = await client.post(url, headers=headers, json=body)
         except httpx.HTTPError as exc:
             raise CustomLLMError(status_code=503, message=f"uni API not reachable: {exc!r}")
+        breaker.record(resp.status_code)
         return parse_response(resp, model, model_response)
 
     def streaming(self, *args, **kwargs):

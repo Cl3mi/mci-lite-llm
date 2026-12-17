@@ -13,7 +13,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
         status = 200
-        if self.path == "/api/v1/count":
+        if "FORCE-403" in self.path:
+            status, out = 403, {"message": "forbidden"}
+        elif self.path == "/api/v1/count":
             out = dict(COUNT)
         elif self.path == "/api/v1/llm/chat":
             with LOCK:

@@ -6,6 +6,8 @@ they would be open to every caller, so everything outside ALLOWED is answered wi
 
 import json
 
+from auth_breaker import breaker
+
 ALLOWED = (
     "/v1/",                         # OpenAI-style API: chat completions, models
     "/chat/completions",
@@ -16,19 +18,41 @@ ALLOWED = (
     "/uni/",                        # any other uni endpoint (pass-through)
 )
 
-_BODY = json.dumps({"error": {"message": "Not found", "code": "404"}}).encode()
+# Pass-through routes call the uni API directly (with the credentials added), so the breaker guards them too.
+UPSTREAM = ("/api/v1/knowledge-base/", "/uni/")
+
+
+def _json(status: int, message: str):
+    body = json.dumps({"error": {"message": message, "code": str(status)}}).encode()
+    return body, [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
 
 
 class RouteAllowlist:
-    def __init__(self, app, allowed=ALLOWED):
+    def __init__(self, app, allowed=ALLOWED, guard=breaker):
         self.app = app
         self.allowed = tuple(allowed)
+        self.guard = guard
+
+    async def _reply(self, send, status, message):
+        body, headers = _json(status, message)
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not scope["path"].startswith(self.allowed):
-            await send({"type": "http.response.start", "status": 404,
-                        "headers": [(b"content-type", b"application/json"),
-                                    (b"content-length", str(len(_BODY)).encode())]})
-            await send({"type": "http.response.body", "body": _BODY})
-            return
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if not path.startswith(self.allowed):
+            return await self._reply(send, 404, "Not found")
+        if path.startswith(UPSTREAM):
+            paused = self.guard.check()
+            if paused:
+                return await self._reply(send, 503, paused)
+
+            async def recording_send(message):
+                if message["type"] == "http.response.start":
+                    self.guard.record(message["status"])
+                await send(message)
+
+            return await self.app(scope, receive, recording_send)
         await self.app(scope, receive, send)
