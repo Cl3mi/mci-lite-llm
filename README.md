@@ -1,54 +1,291 @@
 # mci-lite-llm
 
-One OpenAI-compatible endpoint in front of the MCI university API. One key, every model.
-Built on [LiteLLM](https://github.com/BerriAI/litellm); `uni_llm.py` translates to the (non-OpenAI) uni API.
+A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front of the MCI university LLM API.
 
-## Run
+- **One credential, all models.** The uni key lives in `.env` and never leaves the container.
+- **Standard OpenAI API.** Works with n8n, the OpenAI SDKs, `curl`, or anything that can set a base URL.
+- **No client key.** Callers send no `Authorization` header. The port is bound to `127.0.0.1` by default.
+- **Minimal.** Four files do the work: `Dockerfile`, `docker-compose.yml`, `config.yaml`, `uni_llm.py`.
 
-```bash
-cp .env.example .env     # fill in UNI_API_BASE, UNI_API_KEY, UNI_CLIENT_ID
-docker compose up -d --build
+```
+ n8n / curl / SDK ──► mci-lite-llm :4000 (OpenAI format) ──► uni API /api/v1/llm/chat
+   no key needed        LiteLLM + uni_llm.py adapter          X-Client-ID + X-Client-Secret
 ```
 
-Endpoint: `http://localhost:4000/v1`. **No client key needed**: the uni key lives only in `.env`.
-The port is bound to `127.0.0.1`, and the proxy has no auth, so keep it local or on a trusted network.
+## Contents
 
-## Models
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Models](#models)
+- [Using it](#using-it) (curl, Python, JavaScript, n8n)
+- [Supported features and limits](#supported-features-and-limits)
+- [Security model](#security-model)
+- [How it works](#how-it-works)
+- [Adding or removing a model](#adding-or-removing-a-model)
+- [Operations](#operations)
+- [Troubleshooting](#troubleshooting)
 
-`gpt-5`, `gpt-5-nano`, `gpt-4o`, `sonar-pro`, `sonar-reasoning-pro`, `gemini-3.5-flash`,
-`gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gemini-2.5-pro`, `claude-opus-4-8`, `claude-opus-4-6`.
-List live: `curl localhost:4000/v1/models`.
-To add one, copy a block in `config.yaml` and rebuild.
+## Quick start
 
-## Plain HTTP
+Requires Docker with the Compose plugin.
+
+```bash
+git clone git@github.com:Cl3mi/mci-lite-llm.git && cd mci-lite-llm
+cp .env.example .env        # then fill in the three UNI_* values
+docker compose up -d --build
+curl http://localhost:4000/v1/models      # should list 11 models
+```
+
+First start pulls the LiteLLM image and takes a minute or two. Check `docker compose logs -f` if it doesn't come up.
+
+Try a chat call:
 
 ```bash
 curl http://localhost:4000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Say hi in five words."}]}'
 ```
 
-Any OpenAI SDK works: base URL `http://localhost:4000/v1`, api key = any non-empty string (e.g. `none`).
+## Configuration
 
-## n8n
+Everything is configured in `.env` (copied from `.env.example`). `.env` is git-ignored; never commit it.
 
-Credential **OpenAI API**: API Key = any non-empty value (e.g. `none`; n8n requires the field),
-Base URL = `http://mci-lite-llm:4000/v1`. Use the OpenAI Chat Model node and enter the model id (e.g. `gpt-4o`),
-or the HTTP Request node with the curl call above.
+| Variable | Required | Meaning |
+|---|---|---|
+| `UNI_API_BASE` | yes | Bare host of the uni API, **no path**: `https://<host>.azurecontainerapps.io`. The adapter appends `/api/v1/llm/chat`. |
+| `UNI_API_KEY` | yes | The MCI API key. Sent upstream as the `X-Client-Secret` header. |
+| `UNI_CLIENT_ID` | yes | Client id belonging to the key. Sent upstream as `X-Client-ID`. |
+| `BIND` | no | Host interface to publish on. Default `127.0.0.1` (local only). |
+| `PORT` | no | Host port. Default `4000`. |
 
-n8n in Docker must reach the proxy by service name, so put both on one network. Add this to `docker-compose.yml`
-here (and `docker network create n8n_net` once, plus the same network on your n8n service):
+`docker compose` refuses to start if any of the three `UNI_*` values is empty.
+
+After changing `.env`, run `docker compose up -d` (recreates the container). After changing `config.yaml` or
+`uni_llm.py`, run `docker compose up -d --build`.
+
+## Models
+
+The model id you send is the same id the uni API receives.
+
+| Model | Context window |
+|---|---|
+| `gpt-5` | 400,000 |
+| `gpt-5-nano` | 400,000 |
+| `gpt-4o` | 128,000 |
+| `sonar-pro` | 200,000 |
+| `sonar-reasoning-pro` | 128,000 |
+| `gemini-3.5-flash` | 1,048,576 |
+| `gemini-3.1-flash-lite` | 1,048,576 |
+| `gemini-3.1-pro-preview` | 1,048,576 |
+| `gemini-2.5-pro` | 1,048,576 |
+| `claude-opus-4-8` | 1,000,000 |
+| `claude-opus-4-6` | 1,000,000 |
+
+Context windows are informational; the uni API enforces them, not this proxy. List what the proxy serves right now:
+
+```bash
+curl -s http://localhost:4000/v1/models | python3 -m json.tool
+```
+
+## Using it
+
+Base URL: `http://localhost:4000/v1`. Endpoints used: `GET /v1/models` and `POST /v1/chat/completions`.
+No API key is checked. Clients that insist on one can send any non-empty string.
+
+### curl
+
+```bash
+curl http://localhost:4000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+        "model": "gemini-2.5-pro",
+        "messages": [
+          {"role": "system", "content": "Answer in one sentence."},
+          {"role": "user",   "content": "What is a vector database?"}
+        ],
+        "temperature": 0.2,
+        "max_tokens": 200
+      }'
+```
+
+Reply (standard OpenAI shape):
+
+```json
+{
+  "model": "gemini-2.5-pro",
+  "choices": [{"index": 0, "finish_reason": "stop",
+               "message": {"role": "assistant", "content": "..."}}],
+  "usage": {"prompt_tokens": 18, "completion_tokens": 25, "total_tokens": 43}
+}
+```
+
+Print only the answer: append `| python3 -c "import sys,json;print(json.load(sys.stdin)['choices'][0]['message']['content'])"`.
+
+### Python
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:4000/v1", api_key="none")  # key is ignored
+r = client.chat.completions.create(
+    model="gpt-4o",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(r.choices[0].message.content)
+```
+
+### JavaScript
+
+```js
+const r = await fetch("http://localhost:4000/v1/chat/completions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "Hello" }] }),
+});
+console.log((await r.json()).choices[0].message.content);
+```
+
+### n8n
+
+n8n usually runs in its own container, so the two containers must share a Docker network and n8n reaches the
+proxy **by service name**.
+
+1. **Share a network** (once):
+
+   ```bash
+   docker network create n8n_net
+   ```
+
+   In this repo's `docker-compose.yml`, add:
+
+   ```yaml
+   services:
+     mci-lite-llm:
+       networks: [default, n8n_net]
+   networks:
+     n8n_net: {external: true}
+   ```
+
+   Add the same `n8n_net` network to your n8n service, then `docker compose up -d` in both projects.
+
+2. **Create a credential** (Credentials, New, **OpenAI API**):
+   - API Key: any non-empty value, e.g. `none` (n8n requires the field; the proxy ignores it)
+   - Base URL: `http://mci-lite-llm:4000/v1`
+
+3. **Use it**:
+   - *OpenAI Chat Model* node (also as the model for AI Agent / Chains): pick the credential and enter the model id
+     (e.g. `gpt-4o`). If the dropdown doesn't list it, switch the model field to *By ID* / expression mode.
+   - Or the *HTTP Request* node: `POST http://mci-lite-llm:4000/v1/chat/completions`, JSON body as in the curl example,
+     no authentication.
+
+Don't use `localhost` or `127.0.0.1` as the base URL from inside the n8n container: that is the n8n container itself.
+`host.docker.internal` also won't work while the port is bound to `127.0.0.1`. If n8n runs directly on the host (not
+in Docker), `http://localhost:4000/v1` is fine.
+
+Embeddings nodes (e.g. *Embeddings OpenAI*) will not work: the uni API has no embeddings endpoint (see below).
+
+## Supported features and limits
+
+The uni API takes plain chat messages and returns plain text, so the proxy supports a subset of the OpenAI API.
+
+| Feature | Status |
+|---|---|
+| Chat completions, multi-turn, `system` / `user` / `assistant` roles | Supported |
+| `temperature`, `max_tokens` / `max_completion_tokens` | Passed to the uni API |
+| `usage` token counts | Returned from the uni API |
+| `stream: true` | Accepted, but the whole answer arrives as **one chunk** at the end (no token-by-token streaming) |
+| Message content as a list of parts | Only the text parts are used; images are dropped |
+| Tool / function calling, JSON mode, `response_format`, `top_p`, `stop`, `n`, ... | Not forwarded. Unsupported parameters are silently dropped (`drop_params: true`) rather than raising an error |
+| Embeddings, images, audio, `/v1/completions` | Not available |
+| Per-request timeout | 120 s default (reasoning models such as `gpt-5` can be slow) |
+
+Because unsupported parameters are dropped silently, a request that relies on tools or a strict JSON mode will
+"succeed" but behave like a plain chat call.
+
+## Security model
+
+This is designed for a single trusted machine or trusted local network, not for the internet.
+
+- **No client authentication.** Anyone who can reach the port can spend your uni quota.
+- **Local-only by default.** The compose file publishes `127.0.0.1:${PORT}:4000`. Other machines on your network cannot reach it.
+- **Other containers can.** Any container on the same Docker network can call it. That is what makes the n8n setup work.
+- **The uni key is held server-side.** It is read from `.env` into the container's environment, is never returned to
+  clients, and is not baked into the image (`.dockerignore` keeps `.env` out of the build).
+- **Exposing it** (`BIND=0.0.0.0`) is only appropriate on a network you trust, or behind a reverse proxy that adds
+  authentication and TLS.
+- **Why the unusual flag.** Recent LiteLLM versions refuse to start without a master key. The compose file sets
+  `LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true` to allow the keyless local mode. To require a key
+  instead, remove that line and add `general_settings: {master_key: os.environ/LITELLM_MASTER_KEY}` to `config.yaml`
+  plus `LITELLM_MASTER_KEY` to the compose environment and `.env`; clients then send `Authorization: Bearer <key>`.
+- **Repo hygiene.** `.env` and `.env.*` are git-ignored (only `.env.example` is tracked). The GitHub repo is private.
+
+## How it works
+
+The uni API is not OpenAI-compatible, so LiteLLM alone can't talk to it. `uni_llm.py` registers a LiteLLM custom
+provider named `uni`:
+
+1. A client calls `POST /v1/chat/completions` with `"model": "gpt-4o"`.
+2. `config.yaml` maps that name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
+3. The adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
+   `{"model", "messages", "temperature", "maxTokens"}`.
+4. The reply `{"data": {"content", "usage": {promptTokens, completionTokens, totalTokens}}}` is converted back into an
+   OpenAI chat completion.
+
+Upstream errors keep their HTTP status (`uni API: ...` in the message); network failures become `503`; a malformed
+reply becomes `502`.
+
+```
+.
+├── Dockerfile          # pinned LiteLLM image + config.yaml + uni_llm.py
+├── docker-compose.yml  # one service, env from .env, port bound to 127.0.0.1
+├── config.yaml         # model list + custom provider registration
+├── uni_llm.py          # OpenAI <-> uni API adapter
+├── .env.example        # template; copy to .env
+└── README.md
+```
+
+The LiteLLM image is pinned (`ghcr.io/berriai/litellm:v1.108.16`) so the adapter keeps matching the library API.
+To upgrade, change the tag in the `Dockerfile`, rebuild, and re-test.
+
+## Adding or removing a model
+
+Edit `config.yaml`. Each model is one block:
 
 ```yaml
-    networks: [default, n8n_net]
-networks:
-  n8n_net: {external: true}
+  - model_name: my-new-model          # what clients send as "model"
+    litellm_params:
+      model: uni/my-new-model         # uni/<id the uni API expects>
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
 ```
 
-`localhost` / `127.0.0.1` inside the n8n container is n8n itself, and `host.docker.internal` does not reach a
-`127.0.0.1`-only port. n8n running directly on the host can use `http://localhost:4000/v1`.
+Then `docker compose up -d --build`. To drop a model, delete its block. You can also expose one upstream model under
+several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so workflows don't hard-code a model id.
 
-## Limits
+## Operations
 
-Chat only (text in, text out). Streaming is accepted but the answer arrives as one chunk. Tool calls,
-images and embeddings are not supported by the uni API. Don't expose port 4000 to the internet without TLS.
+| Task | Command |
+|---|---|
+| Start / rebuild | `docker compose up -d --build` |
+| Stop | `docker compose down` |
+| Logs | `docker compose logs -f` |
+| Status | `docker compose ps` |
+| Health | `curl http://localhost:4000/v1/models` |
+| Change the port | set `PORT=...` in `.env`, then `docker compose up -d` |
+
+The container uses `restart: unless-stopped`, so it comes back after a reboot while Docker is running.
+There is no database and no persistent state; the container can be deleted and recreated freely.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `docker compose up` says `set in .env` | One of `UNI_API_BASE`, `UNI_API_KEY`, `UNI_CLIENT_ID` is empty or `.env` is missing. |
+| Container exits with `UnsafeMasterKeyError` | `LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY` was removed from the compose file while no master key is set. Restore it or configure a master key (see [Security model](#security-model)). |
+| `503 ... uni API not reachable` | The container can't reach `UNI_API_BASE`. Check the URL (host only, no path), VPN / university network access, and DNS. |
+| `401` / `403` with `uni API: ...` | Wrong or expired `UNI_API_KEY` / `UNI_CLIENT_ID`. |
+| Error that the model is not found | The model id isn't in `config.yaml`. Check `GET /v1/models` for the exact name. |
+| `502 ... unexpected reply` | The uni API answered in an unexpected format. The first 500 characters are in the error message. |
+| Timeouts on `gpt-5` / `sonar-reasoning-pro` | Reasoning models can take over 120 s. Raise `DEFAULT_TIMEOUT` in `uni_llm.py` or send a client-side `timeout`. |
+| n8n: connection refused / ECONNREFUSED | n8n is not on the same Docker network, or the base URL uses `localhost`. See [n8n](#n8n). |
+| Streaming looks "stuck" then dumps everything | Expected: streaming returns a single chunk once the answer is complete. |
