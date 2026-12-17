@@ -309,6 +309,9 @@ reply becomes `502`.
 ├── config.yaml         # model list + custom provider registration
 ├── uni_llm.py          # OpenAI <-> uni API adapter
 ├── minimal_request.py  # hook: prompt-only requests, default role and model
+├── run-tests.sh        # unit tests (+ `e2e`)
+├── tests/              # unit tests, fake uni API, end-to-end script
+├── scripts/smoke.sh    # check a running proxy against the real uni API
 ├── .env.example        # template; copy to .env
 └── README.md
 ```
@@ -330,6 +333,24 @@ Edit `config.yaml`. Each model is one block:
 
 Then `docker compose up -d --build`. To drop a model, delete its block. You can also expose one upstream model under
 several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so workflows don't hard-code a model id.
+
+## Tests
+
+```bash
+./run-tests.sh          # unit tests (adapter + request shortcuts) inside the pinned LiteLLM image, no .env needed
+./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
+```
+
+The end-to-end test covers: model list, prompt-only and full OpenAI requests, document upload (path, injected
+credentials, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
+so it won't touch a running instance.
+
+Against the **real** uni API (needs `.env` and a running container; needs `jq`):
+
+```bash
+scripts/smoke.sh                          # one tiny chat call per model, with timings
+scripts/smoke.sh <kb_id> ./document.pdf   # also uploads the file to that knowledge base (a real write)
+```
 
 ## Operations
 
