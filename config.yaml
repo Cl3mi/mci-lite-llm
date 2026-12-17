@@ -1,0 +1,66 @@
+# Every model the MCI API key can use. Name = what clients send as "model"; same id goes to the uni API.
+model_list:
+  - model_name: gpt-5
+    litellm_params:
+      model: uni/gpt-5
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: sonar-reasoning-pro
+    litellm_params:
+      model: uni/sonar-reasoning-pro
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: sonar-pro
+    litellm_params:
+      model: uni/sonar-pro
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gemini-3.5-flash
+    litellm_params:
+      model: uni/gemini-3.5-flash
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gemini-3.1-flash-lite
+    litellm_params:
+      model: uni/gemini-3.1-flash-lite
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gpt-4o
+    litellm_params:
+      model: uni/gpt-4o
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gemini-2.5-pro
+    litellm_params:
+      model: uni/gemini-2.5-pro
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: claude-opus-4-8
+    litellm_params:
+      model: uni/claude-opus-4-8
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gpt-5-nano
+    litellm_params:
+      model: uni/gpt-5-nano
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: gemini-3.1-pro-preview
+    litellm_params:
+      model: uni/gemini-3.1-pro-preview
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+  - model_name: claude-opus-4-6
+    litellm_params:
+      model: uni/claude-opus-4-6
+      api_base: os.environ/UNI_API_BASE
+      api_key: os.environ/UNI_API_KEY
+
+litellm_settings:
+  drop_params: true
+  custom_provider_map:
+    - provider: uni
+      custom_handler: uni_llm.uni_llm
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
