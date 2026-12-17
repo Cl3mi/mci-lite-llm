@@ -34,7 +34,7 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 Requires Docker with the Compose plugin.
 
 ```bash
-git clone git@github.com:Cl3mi/mci-lite-llm.git && cd mci-lite-llm
+git clone https://github.com/Cl3mi/mci-lite-llm.git && cd mci-lite-llm
 cp .env.example .env        # then fill in the three UNI_* values
 docker compose up -d --build
 curl http://localhost:4000/v1/models      # should list 11 models
@@ -57,15 +57,14 @@ Why per machine: your requests come from your own IP, so one person's mistake ca
 there is no server to run or secure. The proxy listens on `127.0.0.1` only, so it never leaves your machine.
 
 **Before you start**
-1. Be a collaborator on this private GitHub repo (ask the owner).
-2. Get the three `UNI_*` values from the owner through a password manager, **never** chat, email or git.
+1. Get the three `UNI_*` values from the owner through a password manager, **never** chat, email or git.
    Check with the uni API operators that sharing a key between colleagues is allowed (or ask for personal keys).
-3. Install Docker (Docker Desktop on macOS / Windows, Docker Engine + Compose plugin on Linux). Apple Silicon works.
+2. Install Docker (Docker Desktop on macOS / Windows, Docker Engine + Compose plugin on Linux). Apple Silicon works.
 
 **Install (about 5 minutes)**
 
 ```bash
-git clone git@github.com:Cl3mi/mci-lite-llm.git && cd mci-lite-llm
+git clone https://github.com/Cl3mi/mci-lite-llm.git && cd mci-lite-llm
 docker login ghcr.io          # username: your GitHub name; password: a token with the read:packages scope
 cp .env.example .env          # fill in UNI_API_BASE, UNI_API_KEY, UNI_CLIENT_ID
 scripts/check-env.sh          # must print "env ok"  (Windows: run it in WSL or Git Bash)
@@ -73,7 +72,8 @@ docker compose up -d          # pulls the prebuilt image; builds from source if 
 curl http://localhost:4000/v1/models
 ```
 
-`docker login` is optional: without it the image can't be pulled, so compose builds it locally (a few minutes more).
+`docker login` is optional: the published image is a private GitHub package, so without a token compose builds the
+image locally instead (a few minutes more).
 Update later with `git pull && docker compose pull && docker compose up -d`.
 
 **Rules that keep everyone safe**
@@ -347,7 +347,8 @@ This is designed for a single trusted machine or trusted local network, not for 
 - **Auth failures are never retried.** The uni API **permanently bans an IP after repeated authentication failures**
   (`IP permanently banned due to repeated authentication failures`). The proxy retries transient errors once and never
   retries 401/403, but a wrong key still fails every request: fix it before sending more (`scripts/check-env.sh`).
-- **Repo hygiene.** `.env` and `.env.*` are git-ignored (only `.env.example` is tracked). The GitHub repo is private.
+- **Repo hygiene.** The repo is public and contains no credentials. `.env` and `.env.*` are git-ignored (only `.env.example`
+  is tracked): never force-add it, and never put real values into `.env.example`, tests or issues.
 
 ## How it works
 
@@ -416,7 +417,7 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ```
 
 CI runs `./run-tests.sh e2e` on every push; on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to
-`ghcr.io/cl3mi/mci-lite-llm` (private; `.github/workflows/test.yml`).
+`ghcr.io/cl3mi/mci-lite-llm` (`.github/workflows/test.yml`).
 
 The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), the circuit breaker (opens, fails fast, resets on restart), blocked admin routes,
 healthcheck, non-root user, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
@@ -462,3 +463,7 @@ There is no database and no persistent state; the container can be deleted and r
 | Timeouts on `gpt-5` / `sonar-reasoning-pro` | The proxy waits up to 300 s (`router_settings.timeout` and `litellm_settings.request_timeout` in `config.yaml`). Raise both if needed. |
 | n8n: connection refused / ECONNREFUSED | n8n is not on the same Docker network, or the base URL uses `localhost`. See [n8n](#n8n). |
 | Streaming looks "stuck" then dumps everything | Expected: streaming returns a single chunk once the answer is complete. |
+
+## License
+
+MIT, see [LICENSE](LICENSE). This is an unofficial helper and is not affiliated with the university or its API.
