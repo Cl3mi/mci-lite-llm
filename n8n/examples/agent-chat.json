@@ -1,0 +1,187 @@
+{
+  "id": "mci-example-agent",
+  "name": "MCI example: AI Agent (chat)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "note",
+      "name": "Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -280
+      ],
+      "parameters": {
+        "content": "## MCI example: AI Agent (chat)\n1. Open **MCI LLM Chat Model** and pick your OpenAI credential (Base URL `http://mci-lite-llm:4000/v1`, any API key).\n2. Chat: click **Open chat** (the trigger on the left). Test run without chat: **Execute workflow** from *Start (test run)*.\n3. Change the model (by ID) and the *System Message* of the agent as you like.\n\n**No tools.** The uni API has no tool calling. Tools you attach to the agent are NOT sent to the model, so the agent would\nanswer without ever calling them. Memory works: each chat session keeps its own history (in n8n's memory, lost when n8n restarts).",
+        "height": 260,
+        "width": 720
+      }
+    },
+    {
+      "id": "ct",
+      "name": "When chat message received",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "options": {}
+      },
+      "webhookId": "mci-agent-chat"
+    },
+    {
+      "id": "st",
+      "name": "Start (test run)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "q",
+      "name": "Test question",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        260
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "q1",
+              "name": "chatInput",
+              "type": "string",
+              "value": "What is the capital of Austria?"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ag",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        520,
+        100
+      ],
+      "parameters": {
+        "promptType": "auto",
+        "options": {
+          "systemMessage": "You are a helpful assistant. Answer briefly and in the language of the question."
+        }
+      }
+    },
+    {
+      "id": "m",
+      "name": "MCI LLM Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        380
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "mci-llm",
+          "name": "MCI LLM"
+        }
+      }
+    },
+    {
+      "id": "mem",
+      "name": "Simple Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        620,
+        380
+      ],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.sessionId || 'mci-test' }}",
+        "contextWindowLength": 10
+      }
+    }
+  ],
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start (test run)": {
+      "main": [
+        [
+          {
+            "node": "Test question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test question": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MCI LLM Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

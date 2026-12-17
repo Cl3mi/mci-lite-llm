@@ -337,7 +337,7 @@ Save, then verify it by running an example workflow (the credential's own "test"
 
 **Step 4: use it.** Add an *OpenAI Chat Model* node, choose the credential and set the model **by ID**
 (`gpt-4o`, `gemini-2.5-pro`, ...; see [Models](#models)). Connect it to a *Basic LLM Chain* (tested). Other chains that only
-send prompts should work too; nodes that depend on tool calling or structured output (AI Agent, Information Extractor,
+send prompts should work too; nodes that depend on tool calling or structured output (AI Agent *with tools*, Information Extractor,
 structured output parsers) may not, see [What works in n8n](#what-works-in-n8n). For plain HTTP use an *HTTP Request* node, see the examples.
 
 ##### Importing the ready-made credential and example workflows
@@ -366,7 +366,33 @@ All of these ran in a real n8n against the container (`./run-tests.sh n8n`). Imp
 | `demo-workflow.json`, **MCI LLM demo** | Smallest possible: HTTP Request with `{"prompt": "..."}` next to a Basic LLM Chain with the OpenAI Chat Model node |
 | `examples/summarize-text.json`, **summarize text** | Chat Model node + Basic LLM Chain; the prompt uses the incoming item (`{{ $json.text }}`) |
 | `examples/http-prompt.json`, **HTTP request (model, system, prompt)** | HTTP Request node with model, system and prompt from the previous node, then a Set node that extracts the answer text |
+| `examples/agent-chat.json`, **AI Agent (chat)** | n8n's *AI Agent* node with a chat window, a system message, per-session memory and the MCI model. **No tools**, see below |
 | `examples/upload-document.json`, **upload a document** | Multipart upload to a uni knowledge base (field `file`); a disabled second node for the ingestion call |
+
+##### AI Agent example (`examples/agent-chat.json`)
+
+A chat agent on the uni models: *Chat Trigger* + *AI Agent* + *OpenAI Chat Model* (credential `MCI LLM`) + *Simple Memory*.
+The workflow carries a sticky note with these instructions.
+
+**Import it into an existing n8n** (one file, no CLI needed). Either download
+[`agent-chat.json`](n8n/examples/agent-chat.json) and use *Workflows*, menu, *Import from File*, or use *Import from URL*:
+
+```
+https://raw.githubusercontent.com/Cl3mi/mci-lite-llm/main/n8n/examples/agent-chat.json
+```
+
+Then open the **MCI LLM Chat Model** node and pick your OpenAI credential (Base URL `http://mci-lite-llm:4000/v1`, see
+Step 3 above). If n8n shows a credential warning after the import, that is the only thing to fix. Click **Open chat**
+to talk to it. Without the chat window, *Execute workflow* from *Start (test run)* asks a fixed test question.
+
+What you can change: the model (by ID, any id from [Models](#models)), the agent's *System Message*, the memory window.
+
+**Limits, important:** the uni API has **no tool calling**. If you attach tools (Calculator, HTTP Request tool, vector
+store, ...) to the agent, n8n sends them to the proxy, the proxy drops them (`drop_params`), and the model never sees
+them. The workflow still runs without an error but the tools are **never called**; the agent just answers from the
+model's own knowledge. For real tool use you need a model that supports it (the old lab used a local Ollama model). What
+works: system message, model choice, temperature, and memory (each chat session keeps its own history, in n8n's memory,
+so it is lost when n8n restarts; tested with the real chat trigger).
 
 Building blocks, as you would configure them by hand:
 
@@ -426,7 +452,8 @@ from the uni API docs>`, see [Documents](#documents-knowledge-base).
 | Other prompt-only chains (e.g. Summarization Chain) | Expected to work, not tested |
 | Nodes that need structured output or tool calls (Information Extractor, Text Classifier, output parsers) | Not tested; may fail, since the uni API has no tool calling |
 | HTTP Request node to `/v1/chat/completions` (also with the minimal `{"prompt": ...}` body) | Yes |
-| **AI Agent node with tools** | **No.** Agents need tool calling and the uni API has none. Use the chain nodes, or a model that supports tools (the old lab used a local Ollama model for its agent workflow) |
+| AI Agent node **without tools** (system message, memory, chat) | Yes (tested), see [AI Agent example](#ai-agent-example-examplesagent-chatjson) |
+| **AI Agent node with tools** | **No.** Tools are dropped before reaching the model, so they are never called (the node does not error). Use a model that supports tools (the old lab used a local Ollama model for its agent workflow) |
 | Embeddings nodes / vector stores that embed through this proxy | No (no embeddings endpoint) |
 | Streaming responses in the chat trigger | Accepted, but the answer arrives as one chunk |
 | Document upload and other uni endpoints | Yes, via the HTTP Request node (see [Documents](#documents-knowledge-base)) |
