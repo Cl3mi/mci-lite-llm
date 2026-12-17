@@ -6,8 +6,13 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 - **Standard OpenAI API.** Works with n8n, the OpenAI SDKs, `curl`, or anything that can set a base URL.
 - **No client key.** Callers send no `Authorization` header. The port is bound to `127.0.0.1` by default.
 - **Minimal requests.** `{"prompt": "Hello"}` is a complete request: role and model are optional.
-- **Documents.** Upload files to a uni knowledge base without credentials (see [Documents](#documents-knowledge-base)).
-- **Minimal setup.** A handful of files: `Dockerfile`, `docker-compose.yml`, `config.yaml`, `uni_llm.py`, `minimal_request.py`.
+- **n8n ready.** Optional n8n next to the proxy, ready-made credential and example workflows (chat chain, HTTP, document
+  upload, AI Agent), tested against a real n8n (see [n8n](#n8n)).
+- **Documents.** Upload files to a uni knowledge base and reach any other uni endpoint without credentials
+  (see [Documents](#documents-knowledge-base)).
+- **Safe by default.** Local-only, hardened container, only the intended routes reachable, and a circuit breaker that
+  stops sending requests after repeated auth failures, because the uni API bans IPs for that (see [Security model](#security-model)).
+- **Per machine.** Meant to run as one container on each person's own computer ([setup for colleagues](#setup-for-colleagues-one-container-per-machine)).
 
 ```
  n8n / curl / SDK ──► mci-lite-llm :4000 (OpenAI format) ──► uni API /api/v1/llm/chat
@@ -20,14 +25,17 @@ A small, local-only [LiteLLM](https://github.com/BerriAI/litellm) proxy in front
 - [Setup for colleagues](#setup-for-colleagues-one-container-per-machine)
 - [Configuration](#configuration)
 - [Models](#models)
-- [Using it](#using-it) (minimal request, curl, Python, JavaScript, [n8n](#n8n))
+- [Using it](#using-it): [minimal request](#minimal-request), curl, Python, JavaScript
+- [n8n](#n8n): [included n8n](#option-1-n8n-included-fastest), [your own container](#option-2-n8n-in-your-own-container), [examples](#examples), [AI Agent](#ai-agent-example-examplesagent-chatjson), [what works](#what-works-in-n8n), [symptoms](#n8n-symptoms)
 - [Documents (knowledge base)](#documents-knowledge-base)
 - [Supported features and limits](#supported-features-and-limits)
 - [Security model](#security-model)
 - [How it works](#how-it-works)
 - [Adding or removing a model](#adding-or-removing-a-model)
+- [Tests](#tests)
 - [Operations](#operations)
 - [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 ## Quick start
 
@@ -96,6 +104,7 @@ Everything is configured in `.env` (copied from `.env.example`). `.env` is git-i
 | `DEFAULT_MODEL` | no | Model used when a request names none. Default `gpt-4o`. |
 | `AUTH_FAILURE_LIMIT` | no | Consecutive 401/403 answers before all uni calls pause (default 3, `0` disables). |
 | `AUTH_COOLDOWN_SECONDS` | no | Length of that pause (default 600). Restarting the container clears it. |
+| `TZ` | no | Time zone of the optional n8n, e.g. `Europe/Vienna`. Default `UTC`. |
 | `N8N_PORT` | no | Host port of the optional n8n from `compose.n8n.yml`. Default `5678`. |
 | `BIND` | no | Host interface to publish on. Default `127.0.0.1` (local only). |
 | `PORT` | no | Host port. Default `4000`. |
@@ -569,12 +578,13 @@ This is designed for a single trusted machine or trusted local network, not for 
 The uni API is not OpenAI-compatible, so LiteLLM alone can't talk to it. `uni_llm.py` registers a LiteLLM custom
 provider named `uni`:
 
-0. `minimal_request.py` first expands shortcuts (`prompt`, missing role or model) into a normal OpenAI request.
-1. A client calls `POST /v1/chat/completions` with `"model": "gpt-4o"`.
-2. `config.yaml` maps that name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
-3. The adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
+1. `route_allowlist.py` answers 404 for anything but the intended routes and, for pass-through routes, consults the circuit breaker (`auth_breaker.py`).
+2. `minimal_request.py` first expands shortcuts (`prompt`, missing role or model) into a normal OpenAI request.
+3. A client calls `POST /v1/chat/completions` with `"model": "gpt-4o"`.
+4. `config.yaml` maps that name to `uni/gpt-4o`, so LiteLLM hands the request to the adapter.
+5. The adapter sends `POST {UNI_API_BASE}/api/v1/llm/chat` with headers `X-Client-ID` and `X-Client-Secret` and body
    `{"model", "messages", "temperature", "maxTokens"}`.
-4. The reply `{"data": {"content", "usage": {promptTokens, completionTokens, totalTokens}}}` is converted back into an
+6. The reply `{"data": {"content", "usage": {promptTokens, completionTokens, totalTokens}}}` is converted back into an
    OpenAI chat completion.
 
 Document calls skip the adapter: LiteLLM's pass-through route (`general_settings.pass_through_endpoints` in
@@ -585,29 +595,31 @@ reply becomes `502`.
 
 ```
 .
-├── Dockerfile          # pinned LiteLLM image + config.yaml + uni_llm.py
-├── docker-compose.yml  # one service, env from .env, port bound to 127.0.0.1
-├── config.yaml         # model list + custom provider registration
-├── uni_llm.py          # OpenAI <-> uni API adapter
-├── minimal_request.py  # hook: prompt-only requests, default role and model
-├── route_allowlist.py  # ASGI wrapper: only the intended routes are reachable
-├── auth_breaker.py     # pauses uni calls after repeated 401/403 (ban protection)
-├── start.py            # starts LiteLLM's app wrapped in the allowlist
-├── run-tests.sh        # unit tests (+ `e2e`)
-├── tests/              # unit tests, fake uni API, end-to-end script
-├── scripts/smoke.sh    # check a running proxy against the real uni API
-├── scripts/check-env.sh# validate .env before starting
-├── compose.n8n.yml     # optional: n8n wired to the proxy (see n8n)
-├── n8n/                # ready-made n8n credential, demo workflow and examples/
-├── scripts/n8n-setup.sh# imports them into that n8n
-└── .github/workflows/  # CI: ./run-tests.sh e2e
-├── .env.example        # template; copy to .env
+├── Dockerfile            # pinned LiteLLM image (tag + digest) + the files below, non-root entrypoint
+├── docker-compose.yml    # the proxy: env from .env, localhost-only port, hardening, healthcheck, log rotation
+├── compose.n8n.yml       # optional: n8n wired to the proxy (see n8n)
+├── config.yaml           # model list, custom provider, retries/timeouts, pass-through routes
+├── uni_llm.py            # OpenAI <-> uni API adapter
+├── minimal_request.py    # hook: prompt-only requests, default role and model
+├── route_allowlist.py    # ASGI wrapper: only the intended routes are reachable
+├── auth_breaker.py       # pauses uni calls after repeated 401/403 (ban protection)
+├── start.py              # starts LiteLLM's app wrapped in the allowlist
+├── n8n/                  # n8n credential.json, demo-workflow.json, examples/*.json
+├── scripts/
+│   ├── check-env.sh      # validate .env before starting
+│   ├── smoke.sh          # check a running proxy against the real uni API
+│   └── n8n-setup.sh      # import the credential and workflows into the n8n of compose.n8n.yml
+├── tests/                # unit tests, fake uni API, e2e.sh, n8n-e2e.sh, check_env_test.sh
+├── run-tests.sh          # test entry point (see Tests)
+├── .github/workflows/    # CI: tests, n8n test, multi-arch image publish
+├── .env.example          # template; copy to .env
+├── LICENSE
 └── README.md
 ```
 
 The LiteLLM image is pinned by tag **and digest** (`v1.108.16@sha256:...` in the `Dockerfile`) so the adapter keeps
 matching the library API. To upgrade: pull the new tag, put its tag and `docker image inspect -f '{{index .RepoDigests 0}}'`
-digest into the `Dockerfile`, run `./run-tests.sh e2e`.
+digest into the `Dockerfile`, run `./run-tests.sh all`.
 
 `start.py` starts LiteLLM's app directly (instead of the `litellm` CLI) so the route allowlist can wrap it.
 
@@ -629,21 +641,27 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ## Tests
 
 ```bash
-./run-tests.sh          # unit tests (adapter + request shortcuts) inside the pinned LiteLLM image, no .env needed
-./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
-./run-tests.sh n8n      # real n8n -> proxy -> fake uni API: runs the demo workflow (pulls the n8n image, ~1 GB)
-./run-tests.sh all      # both
+./run-tests.sh          # unit tests + .env checker tests + shell syntax; inside the pinned LiteLLM image, no .env needed
+./run-tests.sh e2e      # the above, plus: builds the container and checks the HTTP behaviour against a fake uni API
+./run-tests.sh n8n      # the above, plus: a real n8n runs the demo and example workflows through the proxy
+./run-tests.sh all      # everything (the n8n part pulls the n8n image, about 1 GB)
 ```
 
-CI runs `./run-tests.sh e2e` and `./run-tests.sh n8n` on every push; on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to
-`ghcr.io/cl3mi/mci-lite-llm` (`.github/workflows/test.yml`).
+What is covered:
 
-The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), the circuit breaker (opens, fails fast, resets on restart), blocked admin routes,
-healthcheck, non-root user, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
-(path mapping, injected credentials, methods, query string, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
-so it won't touch a running instance.
+| Suite | Covers |
+|---|---|
+| Unit (`tests/test_*.py`) | the uni adapter (request/response mapping, errors), the prompt/role/model shortcuts, the route allowlist, the circuit breaker |
+| `tests/check_env_test.sh` | `scripts/check-env.sh` (bad host, missing values, unknown default model, ...) |
+| `tests/e2e.sh` | model list, prompt-only and full OpenAI requests, document upload and `/uni/...` (path mapping, injected credentials, any method, query string, multipart body), retries (403 never retried, 500 at most once more), the circuit breaker (opens, fails fast, resets on restart), blocked admin routes, healthcheck, non-root user, streaming |
+| `tests/n8n-e2e.sh` | `scripts/n8n-setup.sh`, the demo workflow (HTTP node, Chat Model node, chain), all example workflows (summarize, HTTP, upload, AI Agent), agent memory per chat session behind the real chat trigger, and that n8n's default SSRF protection blocks the proxy |
 
-Against the **real** uni API (needs `.env` and a running container; needs `jq`):
+All of these run against a **fake** uni API (`tests/fake_uni.py`) with their own compose project and ports (`E2E_PORT`,
+`E2E_N8N_PORT`), so they never touch a running instance or the real API. CI runs the unit/e2e and n8n suites on every push;
+on `main` it then builds a multi-arch image (amd64 + arm64) and pushes it to `ghcr.io/cl3mi/mci-lite-llm`
+(`.github/workflows/test.yml`).
+
+Against the **real** uni API (needs `.env`, a running container and `jq`). This is the only thing not covered by CI:
 
 ```bash
 scripts/smoke.sh                          # one tiny chat call per model, with timings
