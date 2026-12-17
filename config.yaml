@@ -56,7 +56,14 @@ model_list:
       api_base: os.environ/UNI_API_BASE
       api_key: os.environ/UNI_API_KEY
 
+# Retries are explicit: one retry for transient errors (connection problems, 5xx). Auth errors (401/403) are
+# never retried: the uni API bans an IP after repeated authentication failures.
+router_settings:
+  num_retries: 1
+  timeout: 300        # seconds; reasoning models (gpt-5, sonar-reasoning-pro) can be slow
+
 litellm_settings:
+  request_timeout: 300
   drop_params: true
   callbacks: minimal_request.minimal_request
   custom_provider_map:

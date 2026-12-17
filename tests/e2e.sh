@@ -57,6 +57,33 @@ check "/uni: any method and path" "$out" '"method": "DELETE", "path": "/api/v1/a
 out=$(curl -s -X POST "$URL/uni/api/v1/ingest?kb=kb-1")
 check "/uni: query string kept" "$out" '/api/v1/ingest?kb=kb-1'
 
+# retries: a 403 must hit the uni API exactly once (it bans IPs after repeated auth failures); a 500 at most twice
+count() { curl -s -X POST "$URL/uni/api/v1/count" | python3 -c "import sys,json;print(json.load(sys.stdin)['chat'])"; }
+before=$(count)
+code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"FORCE-403"}')
+check "403 from uni is passed on (not 200)" "$code" "403"
+check "403 is not retried" "$(( $(count) - before ))" "1"
+before=$(count)
+code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"FORCE-500"}')
+check "500 from uni is an error" "$code" "500"
+[ "$(( $(count) - before ))" -le 2 ] && echo "ok   500 is retried at most once" || fail "500 retried $(( $(count) - before )) times"
+
+# allowlist: LiteLLM's admin/info routes are not reachable, the health endpoints are
+for p in /model/info /settings /routes /ui /docs /openapi.json /key/generate /health; do
+  check "blocked $p" "$(curl -s -o /dev/null -w '%{http_code}' "$URL$p")" "404"
+done
+check "liveliness reachable" "$(curl -s -o /dev/null -w '%{http_code}' "$URL/health/liveliness")" "200"
+
+# healthcheck defined in compose turns healthy
+for _ in $(seq 1 40); do
+  st=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q mci-lite-llm)" 2>/dev/null || true)
+  [ "$st" = healthy ] && break; sleep 3
+done
+check "container healthcheck" "$st" "healthy"
+
+# runs unprivileged
+check "runs as non-root" "$(docker exec "$(dc ps -q mci-lite-llm)" id -u)" "1000"
+
 stream=$(curl -sN "$URL/v1/chat/completions" -H "$H" -d '{"prompt":"hi","stream":true}')
 check "stream: SSE data chunk" "$stream" 'data: {'
 check "stream: ends with [DONE]" "$stream" 'data: [DONE]'

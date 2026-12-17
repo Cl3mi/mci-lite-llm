@@ -4,6 +4,7 @@
 #   scripts/smoke.sh <kb_id> <file>       additionally uploads <file> to that knowledge base (a real write!)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+scripts/check-env.sh || exit 1
 set -a; [ -f .env ] && . ./.env; set +a
 URL=http://localhost:${PORT:-4000}
 H='Content-Type: application/json'

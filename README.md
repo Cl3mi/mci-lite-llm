@@ -275,7 +275,7 @@ The uni API takes plain chat messages and returns plain text, so the proxy suppo
 | Tool / function calling, JSON mode, `response_format`, `top_p`, `stop`, `n`, ... | Not forwarded. Unsupported parameters are silently dropped (`drop_params: true`) rather than raising an error |
 | Embeddings, images, audio, `/v1/completions` | Not available |
 | Knowledge-base upload / ingestion, other uni endpoints | Forwarded under `/api/v1/knowledge-base/` and `/uni/` (see [Documents](#documents-knowledge-base)) |
-| Per-request timeout | 120 s default (reasoning models such as `gpt-5` can be slow) |
+| Per-request timeout | 300 s (reasoning models such as `gpt-5` can be slow); one retry on transient errors, never on 401/403 |
 
 Because unsupported parameters are dropped silently, a request that relies on tools or a strict JSON mode will
 "succeed" but behave like a plain chat call.
@@ -295,6 +295,17 @@ This is designed for a single trusted machine or trusted local network, not for 
   `LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true` to allow the keyless local mode. To require a key
   instead, remove that line and add `general_settings: {master_key: os.environ/LITELLM_MASTER_KEY}` to `config.yaml`
   plus `LITELLM_MASTER_KEY` to the compose environment and `.env`; clients then send `Authorization: Bearer <key>`.
+- **Two doors to the uni key.** `/api/v1/knowledge-base/...` and `/uni/...` forward calls with your credentials
+  attached, so anyone who can reach the proxy can use the whole uni API as you (including anything destructive it offers).
+- **Only intended routes are served.** `route_allowlist.py` wraps LiteLLM and answers 404 for everything except
+  `/v1/*`, `/chat/completions`, `/models`, `/health/liveliness`, `/health/readiness`, the knowledge-base prefix and `/uni/*`.
+  LiteLLM's own admin/info routes (`/model/info`, `/settings`, `/routes`, `/ui`, docs, ...) are not reachable.
+- **Hardened container.** Runs as uid 1000 with a read-only filesystem, no Linux capabilities and
+  `no-new-privileges`; logs are rotated (3 x 10 MB); the compose healthcheck probes `/health/liveliness`.
+  The base image is pinned by digest, so rebuilds are reproducible.
+- **Auth failures are never retried.** The uni API **permanently bans an IP after repeated authentication failures**
+  (`IP permanently banned due to repeated authentication failures`). The proxy retries transient errors once and never
+  retries 401/403, but a wrong key still fails every request: fix it before sending more (`scripts/check-env.sh`).
 - **Repo hygiene.** `.env` and `.env.*` are git-ignored (only `.env.example` is tracked). The GitHub repo is private.
 
 ## How it works
@@ -323,15 +334,22 @@ reply becomes `502`.
 ├── config.yaml         # model list + custom provider registration
 ├── uni_llm.py          # OpenAI <-> uni API adapter
 ├── minimal_request.py  # hook: prompt-only requests, default role and model
+├── route_allowlist.py  # ASGI wrapper: only the intended routes are reachable
+├── start.py            # starts LiteLLM's app wrapped in the allowlist
 ├── run-tests.sh        # unit tests (+ `e2e`)
 ├── tests/              # unit tests, fake uni API, end-to-end script
 ├── scripts/smoke.sh    # check a running proxy against the real uni API
+├── scripts/check-env.sh# validate .env before starting
+└── .github/workflows/  # CI: ./run-tests.sh e2e
 ├── .env.example        # template; copy to .env
 └── README.md
 ```
 
-The LiteLLM image is pinned (`ghcr.io/berriai/litellm:v1.108.16`) so the adapter keeps matching the library API.
-To upgrade, change the tag in the `Dockerfile`, rebuild, and re-test.
+The LiteLLM image is pinned by tag **and digest** (`v1.108.16@sha256:...` in the `Dockerfile`) so the adapter keeps
+matching the library API. To upgrade: pull the new tag, put its tag and `docker image inspect -f '{{index .RepoDigests 0}}'`
+digest into the `Dockerfile`, run `./run-tests.sh e2e`.
+
+`start.py` starts LiteLLM's app directly (instead of the `litellm` CLI) so the route allowlist can wrap it.
 
 ## Adding or removing a model
 
@@ -355,7 +373,10 @@ several names (aliases), e.g. `model_name: default` pointing at `uni/gpt-4o`, so
 ./run-tests.sh e2e      # additionally builds the container and checks the HTTP behaviour against a fake uni API
 ```
 
-The end-to-end test covers: model list, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
+CI runs `./run-tests.sh e2e` on every push (`.github/workflows/test.yml`).
+
+The end-to-end test covers: model list, retry behaviour (403 once, 500 at most once more), blocked admin routes,
+healthcheck, non-root user, prompt-only and full OpenAI requests, document upload and the `/uni/...` route
 (path mapping, injected credentials, methods, query string, multipart body) and streaming. It uses its own compose project and port (`E2E_PORT`, default 4099),
 so it won't touch a running instance.
 
@@ -374,7 +395,8 @@ scripts/smoke.sh <kb_id> ./document.pdf   # also uploads the file to that knowle
 | Stop | `docker compose down` |
 | Logs | `docker compose logs -f` |
 | Status | `docker compose ps` |
-| Health | `curl http://localhost:4000/v1/models` |
+| Health | `docker compose ps` (healthcheck) or `curl http://localhost:4000/health/liveliness` |
+| Validate `.env` | `scripts/check-env.sh` (also run by `scripts/smoke.sh`) |
 | Change the port | set `PORT=...` in `.env`, then `docker compose up -d` |
 
 The container uses `restart: unless-stopped`, so it comes back after a reboot while Docker is running.
@@ -387,9 +409,12 @@ There is no database and no persistent state; the container can be deleted and r
 | `docker compose up` says `set in .env` | One of `UNI_API_BASE`, `UNI_API_KEY`, `UNI_CLIENT_ID` is empty or `.env` is missing. |
 | Container exits with `UnsafeMasterKeyError` | `LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY` was removed from the compose file while no master key is set. Restore it or configure a master key (see [Security model](#security-model)). |
 | `503 ... uni API not reachable` | The container can't reach `UNI_API_BASE`. Check the URL (host only, no path), VPN / university network access, and DNS. |
-| `401` / `403` with `uni API: ...` | Wrong or expired `UNI_API_KEY` / `UNI_CLIENT_ID`. |
+| `401` / `403` with `uni API: ...` | Wrong or expired `UNI_API_KEY` / `UNI_CLIENT_ID`. Stop and fix it: repeated failures get the IP banned. |
+| `IP permanently banned due to repeated authentication failures` | The uni API banned your IP after repeated auth failures. The proxy cannot fix this; contact the uni API operators. |
+| `/uni/...` returns `500` when the uni API is unreachable | LiteLLM's pass-through reports connection failures as a plain 500 (chat requests give `503`). |
+| `404 Not found` on a LiteLLM path like `/model/info` | Blocked on purpose (see Security model). |
 | Error that the model is not found | The model id isn't in `config.yaml`. Check `GET /v1/models` for the exact name. |
 | `502 ... unexpected reply` | The uni API answered in an unexpected format. The first 500 characters are in the error message. |
-| Timeouts on `gpt-5` / `sonar-reasoning-pro` | Reasoning models can take over 120 s. Raise `DEFAULT_TIMEOUT` in `uni_llm.py` or send a client-side `timeout`. |
+| Timeouts on `gpt-5` / `sonar-reasoning-pro` | The proxy waits up to 300 s (`router_settings.timeout` and `litellm_settings.request_timeout` in `config.yaml`). Raise both if needed. |
 | n8n: connection refused / ECONNREFUSED | n8n is not on the same Docker network, or the base URL uses `localhost`. See [n8n](#n8n). |
 | Streaming looks "stuck" then dumps everything | Expected: streaming returns a single chunk once the answer is complete. |

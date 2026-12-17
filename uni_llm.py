@@ -17,7 +17,7 @@ from litellm import CustomLLM, ModelResponse, Usage
 from litellm.llms.custom_llm import CustomLLMError
 
 CHAT_PATH = "/api/v1/llm/chat"
-DEFAULT_TIMEOUT = 120.0  # reasoning models (o3, gpt-5) can take well over the example's 30 s
+DEFAULT_TIMEOUT = 300.0  # matches router_settings.timeout in config.yaml; reasoning models (gpt-5) can be slow
 
 
 def _text(content) -> str:
